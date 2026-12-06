@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using RentalAPI.Models;
 using RentalAPI.Repository.IRepository;
 
@@ -25,17 +25,16 @@ namespace RentalAPI.Services
 
         public async Task<PmAccount> CreateAsync(PmAccount account)
         {
+            account.ID = 0;
             account.CreatedDate = DateTime.UtcNow;
             account.IsActive = true;
+            account.Code = $"TMP-{Guid.NewGuid():N}"[..20];
 
-            var maxId = await _repository.GetMaxIdAsync();
+            var created = await _repository.CreateAsync(account);
+            created.Code = $"PMSOC{created.ID}";
+            await _repository.UpdateAsync(created.ID, created);
 
-            // Generate Code using generated ID
-            account.ID = maxId + 1;
-            account.Code = $"PMSOC{account.ID}";
-
-            return await _repository.CreateAsync(account);
-
+            return created;
         }
 
         

@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using RentalAPI.Constants;
 using RentalAPI.DTO;
 using RentalAPI.Repository.IRepository;
 using RentalAPI.Services;
@@ -14,45 +16,46 @@ public class VisitorController : ControllerBase
 {
     private readonly IVisitorRepository _visitorRepository;
     private readonly IVisitorPhotoStorageService _photoStorage;
+    private readonly ILogger<VisitorController> _logger;
 
     public VisitorController(
         IVisitorRepository visitorRepository,
-        IVisitorPhotoStorageService photoStorage)
+        IVisitorPhotoStorageService photoStorage,
+        ILogger<VisitorController> logger)
     {
         _visitorRepository = visitorRepository;
         _photoStorage = photoStorage;
+        _logger = logger;
     }
 
     private int GetCurrentUserId()
     {
         var claim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        if (int.TryParse(claim, out int userId))
+        if (int.TryParse(claim, out int userId) && userId > 0)
         {
             return userId;
         }
-        throw new InvalidOperationException("User identity claim missing or invalid.");
+        throw new InvalidOperationException("AUTH_CLAIM_MISSING");
     }
 
     [HttpPost("planned")]
-    public async Task<IActionResult> CreatePlanned([FromBody] CreatePlannedVisitorRequestDto dto)
+    [Authorize(Roles = AppRoles.Resident)]
+    public Task<IActionResult> CreatePlanned([FromBody] CreatePlannedVisitorRequestDto dto)
     {
-        try
+        return ExecuteAsync(async () =>
         {
             var userId = GetCurrentUserId();
             var result = await _visitorRepository.CreatePlannedAsync(userId, dto);
             return Ok(result);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        });
     }
 
     [HttpPost("unplanned")]
+    [Authorize(Roles = AppRoles.Security)]
     [RequestSizeLimit(5_242_880)]
-    public async Task<IActionResult> CreateUnplanned([FromForm] CreateUnplannedVisitorFormDto form)
+    public Task<IActionResult> CreateUnplanned([FromForm] CreateUnplannedVisitorFormDto form)
     {
-        try
+        return ExecuteAsync(async () =>
         {
             var userId = GetCurrentUserId();
             string? photoUrl = null;
@@ -72,34 +75,39 @@ public class VisitorController : ControllerBase
 
             var result = await _visitorRepository.CreateUnplannedAsync(userId, dto, photoUrl);
             return Ok(result);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        });
     }
 
     [HttpGet("resident")]
-    public async Task<IActionResult> GetResidentRequests()
+    [Authorize(Roles = AppRoles.Resident)]
+    public Task<IActionResult> GetResidentRequests()
     {
-        var userId = GetCurrentUserId();
-        var data = await _visitorRepository.GetResidentRequestsAsync(userId);
-        return Ok(data);
+        return ExecuteAsync(async () =>
+        {
+            var userId = GetCurrentUserId();
+            var data = await _visitorRepository.GetResidentRequestsAsync(userId);
+            return Ok(data);
+        });
     }
 
     [HttpGet("resident/{residentId:int}")]
-    public async Task<IActionResult> GetResidentRequestsLegacy(int residentId)
+    [Authorize(Roles = AppRoles.Resident)]
+    public Task<IActionResult> GetResidentRequestsLegacy(int residentId)
     {
-        var userId = GetCurrentUserId();
-        var data = await _visitorRepository.GetResidentRequestsAsync(userId);
-        return Ok(data);
+        return ExecuteAsync(async () =>
+        {
+            var userId = GetCurrentUserId();
+            var data = await _visitorRepository.GetResidentRequestsAsync(userId);
+            return Ok(data);
+        });
     }
 
     [HttpPost("{id:int}/approve")]
     [HttpPut("{id:int}/approve")]
-    public async Task<IActionResult> Approve(int id)
+    [Authorize(Roles = AppRoles.Resident)]
+    public Task<IActionResult> Approve(int id)
     {
-        try
+        return ExecuteAsync(async () =>
         {
             var userId = GetCurrentUserId();
             var result = await _visitorRepository.ApproveUnplannedAsync(userId, id);
@@ -109,18 +117,15 @@ public class VisitorController : ControllerBase
             }
 
             return Ok(result);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        });
     }
 
     [HttpPost("{id:int}/reject")]
     [HttpPut("{id:int}/reject")]
-    public async Task<IActionResult> Reject(int id)
+    [Authorize(Roles = AppRoles.Resident)]
+    public Task<IActionResult> Reject(int id)
     {
-        try
+        return ExecuteAsync(async () =>
         {
             var userId = GetCurrentUserId();
             var result = await _visitorRepository.RejectUnplannedAsync(userId, id);
@@ -130,17 +135,14 @@ public class VisitorController : ControllerBase
             }
 
             return Ok(result);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        });
     }
 
     [HttpPost("{id:int}/cancel")]
-    public async Task<IActionResult> Cancel(int id)
+    [Authorize(Roles = AppRoles.Resident)]
+    public Task<IActionResult> Cancel(int id)
     {
-        try
+        return ExecuteAsync(async () =>
         {
             var userId = GetCurrentUserId();
             var result = await _visitorRepository.CancelPlannedAsync(userId, id);
@@ -150,56 +152,62 @@ public class VisitorController : ControllerBase
             }
 
             return Ok(result);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        });
     }
 
     [HttpGet("gate")]
-    public async Task<IActionResult> GetGateRequests()
+    [Authorize(Roles = AppRoles.Security)]
+    public Task<IActionResult> GetGateRequests()
     {
-        var userId = GetCurrentUserId();
-        var data = await _visitorRepository.GetGateRequestsAsync(userId);
-        return Ok(data);
+        return ExecuteAsync(async () =>
+        {
+            var userId = GetCurrentUserId();
+            var data = await _visitorRepository.GetGateRequestsAsync(userId);
+            return Ok(data);
+        });
     }
 
     [HttpGet("gate/{securityId:int}")]
-    public async Task<IActionResult> GetGateRequestsLegacy(int securityId)
+    [Authorize(Roles = AppRoles.Security)]
+    public Task<IActionResult> GetGateRequestsLegacy(int securityId)
     {
-        var userId = GetCurrentUserId();
-        var data = await _visitorRepository.GetGateRequestsAsync(userId);
-        return Ok(data);
+        return ExecuteAsync(async () =>
+        {
+            var userId = GetCurrentUserId();
+            var data = await _visitorRepository.GetGateRequestsAsync(userId);
+            return Ok(data);
+        });
     }
 
     [HttpGet("gate/{securityId:int}/history")]
-    public async Task<IActionResult> GetGateRequestHistoryLegacy(int securityId)
+    [Authorize(Roles = $"{AppRoles.Security},{AppRoles.SocietyAdmin},{AppRoles.SuperAdmin}")]
+    public Task<IActionResult> GetGateRequestHistoryLegacy(int securityId)
     {
-        var userId = GetCurrentUserId();
-        var data = await _visitorRepository.GetSocietyHistoryAsync(userId);
-        return Ok(data);
+        return ExecuteAsync(async () =>
+        {
+            var userId = GetCurrentUserId();
+            var data = await _visitorRepository.GetSocietyHistoryAsync(userId);
+            return Ok(data);
+        });
     }
 
     [HttpPost("verify-otp")]
-    public async Task<IActionResult> VerifyOtp([FromBody] VerifyOtpDto dto)
+    [Authorize(Roles = AppRoles.Security)]
+    public Task<IActionResult> VerifyOtp([FromBody] VerifyOtpDto dto)
     {
-        try
+        return ExecuteAsync(async () =>
         {
             var userId = GetCurrentUserId();
             var verified = await _visitorRepository.VerifyOtpAsync(userId, dto);
             return Ok(new { success = verified, message = "OTP verified successfully." });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        });
     }
 
     [HttpPost("{id:int}/check-in")]
-    public async Task<IActionResult> CheckIn(int id, [FromBody] CheckInDto? dto)
+    [Authorize(Roles = AppRoles.Security)]
+    public Task<IActionResult> CheckIn(int id, [FromBody] CheckInDto? dto)
     {
-        try
+        return ExecuteAsync(async () =>
         {
             var userId = GetCurrentUserId();
             var checkInDto = dto ?? new CheckInDto { VisitorRequestId = id };
@@ -207,17 +215,14 @@ public class VisitorController : ControllerBase
 
             var result = await _visitorRepository.CheckInAsync(userId, checkInDto);
             return Ok(result);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        });
     }
 
     [HttpPost("{id:int}/check-out")]
-    public async Task<IActionResult> CheckOut(int id, [FromBody] CheckOutDto? dto)
+    [Authorize(Roles = AppRoles.Security)]
+    public Task<IActionResult> CheckOut(int id, [FromBody] CheckOutDto? dto)
     {
-        try
+        return ExecuteAsync(async () =>
         {
             var userId = GetCurrentUserId();
             var checkOutDto = dto ?? new CheckOutDto { VisitorRequestId = id };
@@ -225,79 +230,161 @@ public class VisitorController : ControllerBase
 
             var result = await _visitorRepository.CheckOutAsync(userId, checkOutDto);
             return Ok(result);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        });
     }
 
     [HttpGet("inside")]
-    public async Task<IActionResult> GetCurrentlyInside()
+    [Authorize(Roles = $"{AppRoles.Security},{AppRoles.SocietyAdmin},{AppRoles.SuperAdmin}")]
+    public Task<IActionResult> GetCurrentlyInside()
     {
-        var userId = GetCurrentUserId();
-        var data = await _visitorRepository.GetCurrentlyInsideAsync(userId);
-        return Ok(data);
+        return ExecuteAsync(async () =>
+        {
+            var userId = GetCurrentUserId();
+            var data = await _visitorRepository.GetCurrentlyInsideAsync(userId);
+            return Ok(data);
+        });
     }
 
     [HttpGet("society/history")]
-    public async Task<IActionResult> GetSocietyHistory()
+    [Authorize(Roles = $"{AppRoles.Security},{AppRoles.SocietyAdmin},{AppRoles.SuperAdmin}")]
+    public Task<IActionResult> GetSocietyHistory(
+        [FromQuery] string? status = null,
+        [FromQuery] string? visitType = null,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 200)
     {
-        var userId = GetCurrentUserId();
-        var data = await _visitorRepository.GetSocietyHistoryAsync(userId);
-        return Ok(data);
+        return ExecuteAsync(async () =>
+        {
+            var userId = GetCurrentUserId();
+            var data = await _visitorRepository.GetSocietyHistoryAsync(userId, status, visitType, page, pageSize);
+            return Ok(data);
+        });
     }
 
     [HttpGet("wings")]
-    public async Task<IActionResult> GetWings()
+    [Authorize(Roles = AppRoles.Security)]
+    public Task<IActionResult> GetWings()
     {
-        var currentUserId = GetCurrentUserId();
-        var wings = await _visitorRepository.GetSocietyWingsAsync(currentUserId);
-        return Ok(wings);
+        return ExecuteAsync(async () =>
+        {
+            var currentUserId = GetCurrentUserId();
+            var wings = await _visitorRepository.GetSocietyWingsAsync(currentUserId);
+            return Ok(wings);
+        });
     }
 
     [HttpGet("floors")]
-    public async Task<IActionResult> GetFloors([FromQuery] int wingId)
+    [Authorize(Roles = AppRoles.Security)]
+    public Task<IActionResult> GetFloors([FromQuery] int wingId)
     {
-        var currentUserId = GetCurrentUserId();
-        var floors = await _visitorRepository.GetSocietyFloorsAsync(currentUserId, wingId);
-        return Ok(floors);
+        return ExecuteAsync(async () =>
+        {
+            var currentUserId = GetCurrentUserId();
+            var floors = await _visitorRepository.GetSocietyFloorsAsync(currentUserId, wingId);
+            return Ok(floors);
+        });
     }
 
     [HttpGet("flats")]
-    public async Task<IActionResult> GetFlats([FromQuery] int wingId, [FromQuery] int floorId)
+    [Authorize(Roles = AppRoles.Security)]
+    public Task<IActionResult> GetFlats([FromQuery] int wingId, [FromQuery] int floorId)
     {
-        var currentUserId = GetCurrentUserId();
-        var flats = await _visitorRepository.GetSocietyFlatsAsync(currentUserId, wingId, floorId);
-        return Ok(flats);
+        return ExecuteAsync(async () =>
+        {
+            var currentUserId = GetCurrentUserId();
+            var flats = await _visitorRepository.GetSocietyFlatsAsync(currentUserId, wingId, floorId);
+            return Ok(flats);
+        });
     }
 
     [HttpGet("lookup")]
-    public async Task<IActionResult> LookupResident(
+    [Authorize(Roles = AppRoles.Security)]
+    public Task<IActionResult> LookupResident(
         [FromQuery] int? wingId,
         [FromQuery] int? floorId,
         [FromQuery] int? flatId,
         [FromQuery] string? wing,
         [FromQuery] int? flatNo)
     {
-        var currentUserId = GetCurrentUserId();
-
-        if (wingId.HasValue && floorId.HasValue && flatId.HasValue)
+        return ExecuteAsync(async () =>
         {
-            var (idData, idError) = await _visitorRepository.LookupResidentByFlatConfigAsync(currentUserId, wingId.Value, floorId.Value, flatId.Value);
-            if (idData is null)
+            var currentUserId = GetCurrentUserId();
+
+            if (wingId.HasValue && floorId.HasValue && flatId.HasValue)
             {
-                return NotFound(new { message = idError ?? "No approved resident found for this unit." });
+                var (idData, idError) = await _visitorRepository.LookupResidentByFlatConfigAsync(currentUserId, wingId.Value, floorId.Value, flatId.Value);
+                if (idData is null)
+                {
+                    if (idError != null && idError.Contains("Multiple", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Conflict(new { message = idError });
+                    }
+                    return NotFound(new { message = idError ?? "No approved resident found for this unit." });
+                }
+                return Ok(idData);
             }
-            return Ok(idData);
-        }
 
-        var (data, errorMessage) = await _visitorRepository.LookupResidentAsync(currentUserId, wing, flatNo);
-        if (data is null)
+            var (data, errorMessage) = await _visitorRepository.LookupResidentAsync(currentUserId, wing, flatNo);
+            if (data is null)
+            {
+                if (errorMessage != null && errorMessage.Contains("Multiple", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Conflict(new { message = errorMessage });
+                }
+                return NotFound(new { message = errorMessage ?? "No approved resident found for this unit." });
+            }
+
+            return Ok(data);
+        });
+    }
+
+    private async Task<IActionResult> ExecuteAsync(Func<Task<IActionResult>> action)
+    {
+        try
         {
-            return NotFound(new { message = errorMessage ?? "No approved resident found for this unit." });
+            return await action();
         }
+        catch (InvalidOperationException ex) when (ex.Message == "AUTH_CLAIM_MISSING")
+        {
+            return Unauthorized(new { message = "User identity claim missing or invalid." });
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (ex.Message.Contains("Multiple", StringComparison.OrdinalIgnoreCase) ||
+                ex.Message.Contains("already checked in", StringComparison.OrdinalIgnoreCase))
+            {
+                return Conflict(new { message = ex.Message });
+            }
 
-        return Ok(data);
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (DbUpdateException ex)
+        {
+            _logger.LogError(ex, "Database update error in VisitorController.");
+            return StatusCode(StatusCodes.Status500InternalServerError, new
+            {
+                message = "A database constraint prevented completing this visitor operation. Verify database schema compatibility."
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unhandled error in VisitorController.");
+            return StatusCode(StatusCodes.Status500InternalServerError, new
+            {
+                message = "An unexpected error occurred while processing the visitor request."
+            });
+        }
     }
 }

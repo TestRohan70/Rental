@@ -28,7 +28,12 @@ public interface IVisitorRepository
 
     Task<List<VisitorRequestResponseDto>> GetCurrentlyInsideAsync(int currentUserId);
 
-    Task<List<VisitorRequestResponseDto>> GetSocietyHistoryAsync(int currentUserId);
+    Task<List<VisitorRequestResponseDto>> GetSocietyHistoryAsync(
+        int currentUserId,
+        string? statusCode = null,
+        string? visitType = null,
+        int page = 1,
+        int pageSize = 200);
 
     Task<List<WingDto>> GetSocietyWingsAsync(int currentUserId);
 

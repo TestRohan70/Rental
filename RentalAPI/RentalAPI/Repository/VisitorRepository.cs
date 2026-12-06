@@ -41,13 +41,18 @@ public class VisitorRepository : IVisitorRepository
             throw new InvalidOperationException("Authenticated user is not registered as a resident.");
         }
 
+        if (!string.Equals(resident.Status, "Approved", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new UnauthorizedAccessException("Only approved residents can create planned visitor passes.");
+        }
+
         var activeMappings = await _context.ResidentFlatMappings
             .AsNoTracking()
             .Include(m => m.SocietyWingFlatConfig)
                 .ThenInclude(c => c.Wing)
             .Include(m => m.SocietyWingFlatConfig)
                 .ThenInclude(c => c.FlatType)
-            .Where(m => m.ResidentId == resident.Id && m.IsActive)
+            .Where(m => m.ResidentId == resident.Id && m.IsActive && m.SocietyWingFlatConfig.IsActive)
             .ToListAsync();
 
         if (activeMappings.Count == 0)
@@ -66,16 +71,13 @@ public class VisitorRepository : IVisitorRepository
         {
             throw new InvalidOperationException("Multiple primary flats found for the authenticated resident. Please contact administration.");
         }
+        else if (activeMappings.Count == 1)
+        {
+            resolvedMapping = activeMappings[0];
+        }
         else
         {
-            if (activeMappings.Count == 1)
-            {
-                resolvedMapping = activeMappings[0];
-            }
-            else
-            {
-                throw new InvalidOperationException("Multiple active flats found for the authenticated resident. Please configure a primary flat.");
-            }
+            throw new InvalidOperationException("Multiple active flats found for the authenticated resident. Please configure a primary flat.");
         }
 
         if (resolvedMapping == null || resolvedMapping.SocietyWingFlatConfig == null)
@@ -86,14 +88,17 @@ public class VisitorRepository : IVisitorRepository
         var approvedStatus = await GetStatusByCodeAsync(VisitorStatusConstants.Approved);
         var societyId = resolvedMapping.SocietyWingFlatConfig.SocietyId;
 
-        // Generate 6-digit OTP
         var plainOtp = RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
         var otpHash = BCrypt.Net.BCrypt.HashPassword(plainOtp);
         var otpExpiresAt = DateTime.UtcNow.AddHours(24);
 
         var wingName = resolvedMapping.SocietyWingFlatConfig.Wing?.Name ?? string.Empty;
         var flatCode = resolvedMapping.SocietyWingFlatConfig.FlatNumber ?? resolvedMapping.SocietyWingFlatConfig.FlatType?.Type ?? string.Empty;
-        int.TryParse(flatCode, out int flatNo);
+        int? flatNo = int.TryParse(flatCode, out int parsedFlatNo) ? parsedFlatNo : null;
+
+        var expectedArrival = dto.ExpectedArrivalDateTime.HasValue
+            ? NormalizeInputUtc(dto.ExpectedArrivalDateTime.Value)
+            : DateTime.UtcNow;
 
         var request = new VisitorRequest
         {
@@ -107,7 +112,7 @@ public class VisitorRepository : IVisitorRepository
             SocietyId = societyId,
             SocietyWingFlatConfigId = resolvedMapping.SocietyWingFlatConfigId,
             VisitType = "PLANNED",
-            ExpectedArrivalDateTime = dto.ExpectedArrivalDateTime ?? DateTime.UtcNow,
+            ExpectedArrivalDateTime = expectedArrival,
             OTPHash = otpHash,
             OTPExpiresAt = otpExpiresAt,
             OTPVerifiedAt = null,
@@ -146,41 +151,62 @@ public class VisitorRepository : IVisitorRepository
         var flatConfig = await _context.PmSocietyWingFlatConfigs
             .AsNoTracking()
             .Include(c => c.Wing)
+            .Include(c => c.Floor)
             .Include(c => c.FlatType)
-            .FirstOrDefaultAsync(c => c.Id == dto.SocietyWingFlatConfigId && c.SocietyId == societyId);
+            .FirstOrDefaultAsync(c =>
+                c.Id == dto.SocietyWingFlatConfigId &&
+                c.SocietyId == societyId &&
+                c.IsActive &&
+                c.Wing.IsActive &&
+                c.Wing.SocietyID == societyId &&
+                c.Floor.IsActive &&
+                c.Floor.SocietyID == societyId &&
+                c.Floor.WingID == c.WingId);
 
         if (flatConfig == null)
         {
             throw new InvalidOperationException("Selected flat configuration is invalid or does not belong to your society.");
         }
 
-        // Primary resident resolution
         var residentMappings = await _context.ResidentFlatMappings
             .AsNoTracking()
             .Include(m => m.Resident)
-            .Where(m => m.SocietyWingFlatConfigId == dto.SocietyWingFlatConfigId && m.IsActive)
+            .Where(m => m.SocietyWingFlatConfigId == dto.SocietyWingFlatConfigId &&
+                        m.IsActive &&
+                        m.Resident != null &&
+                        m.Resident.Status != null &&
+                        m.Resident.Status.ToUpper() == "APPROVED")
             .ToListAsync();
 
+        var primaryMappings = residentMappings.Where(m => m.IsPrimary).ToList();
         Resident? targetResident = null;
-        var primaryMapping = residentMappings.FirstOrDefault(m => m.IsPrimary);
-        if (primaryMapping != null)
+
+        if (primaryMappings.Count == 1)
         {
-            targetResident = primaryMapping.Resident;
+            targetResident = primaryMappings[0].Resident;
+        }
+        else if (primaryMappings.Count > 1)
+        {
+            throw new InvalidOperationException("Multiple primary approved residents found for this flat. Please contact administration.");
         }
         else if (residentMappings.Count == 1)
         {
             targetResident = residentMappings[0].Resident;
         }
+        else if (residentMappings.Count > 1)
+        {
+            throw new InvalidOperationException("Multiple approved residents found for this flat without a primary resident.");
+        }
 
         if (targetResident == null)
         {
-            throw new InvalidOperationException("Unable to uniquely resolve resident for this flat. Please verify flat mappings.");
+            throw new InvalidOperationException("No approved resident found for this flat.");
         }
 
         var pendingStatus = await GetStatusByCodeAsync(VisitorStatusConstants.Pending);
         var wingName = flatConfig.Wing?.Name ?? string.Empty;
         var flatCode = flatConfig.FlatNumber ?? flatConfig.FlatType?.Type ?? string.Empty;
-        int.TryParse(flatCode, out int flatNo);
+        int? flatNo = int.TryParse(flatCode, out int parsedFlatNo) ? parsedFlatNo : null;
 
         var request = new VisitorRequest
         {
@@ -210,11 +236,7 @@ public class VisitorRepository : IVisitorRepository
 
     public async Task<VisitorRequestResponseDto?> ApproveUnplannedAsync(int currentUserId, int requestId)
     {
-        var resident = await GetResidentBySysmUserIdAsync(currentUserId);
-        if (resident == null)
-        {
-            throw new InvalidOperationException("Authenticated user is not a resident.");
-        }
+        var resident = await GetApprovedResidentBySysmUserIdAsync(currentUserId);
 
         var request = await _context.VisitorRequests
             .FirstOrDefaultAsync(r => r.Id == requestId && r.ResidentId == resident.Id);
@@ -222,6 +244,11 @@ public class VisitorRepository : IVisitorRepository
         if (request == null)
         {
             return null;
+        }
+
+        if (!string.Equals(request.VisitType, "UNPLANNED", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Only unplanned visitor requests can be approved.");
         }
 
         var pendingStatus = await GetStatusByCodeAsync(VisitorStatusConstants.Pending);
@@ -243,11 +270,7 @@ public class VisitorRepository : IVisitorRepository
 
     public async Task<VisitorRequestResponseDto?> RejectUnplannedAsync(int currentUserId, int requestId)
     {
-        var resident = await GetResidentBySysmUserIdAsync(currentUserId);
-        if (resident == null)
-        {
-            throw new InvalidOperationException("Authenticated user is not a resident.");
-        }
+        var resident = await GetApprovedResidentBySysmUserIdAsync(currentUserId);
 
         var request = await _context.VisitorRequests
             .FirstOrDefaultAsync(r => r.Id == requestId && r.ResidentId == resident.Id);
@@ -255,6 +278,11 @@ public class VisitorRepository : IVisitorRepository
         if (request == null)
         {
             return null;
+        }
+
+        if (!string.Equals(request.VisitType, "UNPLANNED", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("Only unplanned visitor requests can be rejected.");
         }
 
         var pendingStatus = await GetStatusByCodeAsync(VisitorStatusConstants.Pending);
@@ -276,11 +304,7 @@ public class VisitorRepository : IVisitorRepository
 
     public async Task<VisitorRequestResponseDto?> CancelPlannedAsync(int currentUserId, int requestId)
     {
-        var resident = await GetResidentBySysmUserIdAsync(currentUserId);
-        if (resident == null)
-        {
-            throw new InvalidOperationException("Authenticated user is not a resident.");
-        }
+        var resident = await GetApprovedResidentBySysmUserIdAsync(currentUserId);
 
         var request = await _context.VisitorRequests
             .FirstOrDefaultAsync(r => r.Id == requestId && r.ResidentId == resident.Id);
@@ -290,12 +314,17 @@ public class VisitorRepository : IVisitorRepository
             return null;
         }
 
-        var checkedInStatus = await GetStatusByCodeAsync(VisitorStatusConstants.CheckedIn);
-        var checkedOutStatus = await GetStatusByCodeAsync(VisitorStatusConstants.CheckedOut);
-
-        if (request.StatusId == checkedInStatus.Id || request.StatusId == checkedOutStatus.Id)
+        if (!string.Equals(request.VisitType, "PLANNED", StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException("Cannot cancel a visitor request that has already entered or completed the visit.");
+            throw new InvalidOperationException("Only planned visitor passes can be cancelled.");
+        }
+
+        var approvedStatus = await GetStatusByCodeAsync(VisitorStatusConstants.Approved);
+        var pendingStatus = await GetStatusByCodeAsync(VisitorStatusConstants.Pending);
+
+        if (request.StatusId != approvedStatus.Id && request.StatusId != pendingStatus.Id)
+        {
+            throw new InvalidOperationException("Only active approved or pending planned visitor passes can be cancelled.");
         }
 
         var cancelledStatus = await GetStatusByCodeAsync(VisitorStatusConstants.Cancelled);
@@ -313,17 +342,17 @@ public class VisitorRepository : IVisitorRepository
             throw new InvalidOperationException("OTP is required.");
         }
 
-        var (securityUser, societyId) = await GetSecurityUserAndSocietyIdAsync(currentUserId);
+        var (_, societyId) = await GetSecurityUserAndSocietyIdAsync(currentUserId);
 
         var request = await _context.VisitorRequests
             .FirstOrDefaultAsync(r => r.Id == dto.VisitorRequestId && r.SocietyId == societyId);
 
         if (request == null)
         {
-            throw new InvalidOperationException("Visitor request not found for your society.");
+            throw new KeyNotFoundException("Visitor request not found for your society.");
         }
 
-        if (request.VisitType != "PLANNED")
+        if (!string.Equals(request.VisitType, "PLANNED", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException("OTP verification is only valid for PLANNED visitor passes.");
         }
@@ -339,7 +368,7 @@ public class VisitorRepository : IVisitorRepository
             throw new InvalidOperationException("OTP has already been verified and single-used.");
         }
 
-        if (request.OTPExpiresAt.HasValue && request.OTPExpiresAt.Value < DateTime.UtcNow)
+        if (request.OTPExpiresAt.HasValue && SpecifyUtc(request.OTPExpiresAt.Value) < DateTime.UtcNow)
         {
             var expiredStatus = await GetStatusByCodeAsync(VisitorStatusConstants.Expired);
             request.StatusId = expiredStatus.Id;
@@ -352,7 +381,7 @@ public class VisitorRepository : IVisitorRepository
             throw new InvalidOperationException("No OTP hash exists for this request.");
         }
 
-        bool isValid = false;
+        bool isValid;
         try
         {
             isValid = BCrypt.Net.BCrypt.Verify(dto.Otp.Trim(), request.OTPHash);
@@ -384,35 +413,32 @@ public class VisitorRepository : IVisitorRepository
 
         var request = await _context.VisitorRequests
             .Include(r => r.SocietyWingFlatConfig)
-                .ThenInclude(c => c.Wing)
+                .ThenInclude(c => c!.Wing)
             .Include(r => r.SocietyWingFlatConfig)
-                .ThenInclude(c => c.FlatType)
+                .ThenInclude(c => c!.FlatType)
             .FirstOrDefaultAsync(r => r.Id == dto.VisitorRequestId && r.SocietyId == societyId);
 
         if (request == null)
         {
-            throw new InvalidOperationException("Visitor request not found for your society.");
+            throw new KeyNotFoundException("Visitor request not found for your society.");
         }
 
         var approvedStatus = await GetStatusByCodeAsync(VisitorStatusConstants.Approved);
         var checkedInStatus = await GetStatusByCodeAsync(VisitorStatusConstants.CheckedIn);
 
-        if (request.VisitType == "PLANNED")
+        if (request.StatusId != approvedStatus.Id)
+        {
+            throw new InvalidOperationException("Only APPROVED visitor requests can be checked in.");
+        }
+
+        if (string.Equals(request.VisitType, "PLANNED", StringComparison.OrdinalIgnoreCase))
         {
             if (!request.OTPVerifiedAt.HasValue)
             {
                 throw new InvalidOperationException("OTP must be verified prior to check-in for planned visitors.");
             }
         }
-        else if (request.VisitType == "UNPLANNED")
-        {
-            if (request.StatusId != approvedStatus.Id)
-            {
-                throw new InvalidOperationException("Unplanned visitor request must be APPROVED by resident before check-in.");
-            }
-        }
 
-        // Verify no active visit exists
         var activeVisitExists = await _context.VisitorVisits
             .AnyAsync(v => v.VisitorRequestId == request.Id && v.CheckInDateTime != null && v.CheckOutDateTime == null);
 
@@ -421,19 +447,20 @@ public class VisitorRepository : IVisitorRepository
             throw new InvalidOperationException("Visitor is already checked in.");
         }
 
+        var now = DateTime.UtcNow;
         var visit = new VisitorVisit
         {
             VisitorRequestId = request.Id,
-            CheckInDateTime = DateTime.UtcNow,
+            CheckInDateTime = now,
             CheckInSecurityUserId = securityUser.Id,
-            Gate = dto.Gate ?? "Main Gate",
+            Gate = string.IsNullOrWhiteSpace(dto.Gate) ? "Main Gate" : dto.Gate.Trim(),
             StatusId = checkedInStatus.Id,
-            CreatedDate = DateTime.UtcNow
+            CreatedDate = now
         };
 
         request.StatusId = checkedInStatus.Id;
-        request.SecurityUserId = securityUser.Id;
-        request.AcknowledgedDate = DateTime.UtcNow;
+        request.SecurityUserId ??= securityUser.Id;
+        request.AcknowledgedDate = now;
 
         await _context.VisitorVisits.AddAsync(visit);
         await _context.SaveChangesAsync();
@@ -441,7 +468,7 @@ public class VisitorRepository : IVisitorRepository
         await _notificationService.CreateVisitorCheckedInNotification(request);
 
         var wing = request.Wing ?? request.SocietyWingFlatConfig?.Wing?.Name;
-        var flat = request.FlatNo?.ToString() ?? request.SocietyWingFlatConfig?.FlatNumber ?? request.SocietyWingFlatConfig?.FlatType?.Type;
+        var flat = ResolveFlatDisplay(request);
 
         return new VisitorVisitResponseDto
         {
@@ -450,7 +477,7 @@ public class VisitorRepository : IVisitorRepository
             VisitorName = request.VisitorName,
             Wing = wing,
             FlatNo = flat,
-            CheckInDateTime = visit.CheckInDateTime,
+            CheckInDateTime = SpecifyUtc(visit.CheckInDateTime),
             CheckOutDateTime = null,
             CheckInSecurityUserId = securityUser.Id,
             CheckInSecurityUserName = securityUser.UserName ?? securityUser.Email,
@@ -458,7 +485,7 @@ public class VisitorRepository : IVisitorRepository
             StatusId = checkedInStatus.Id,
             StatusCode = checkedInStatus.Code,
             StatusName = checkedInStatus.Name,
-            CreatedDate = visit.CreatedDate
+            CreatedDate = SpecifyUtc(visit.CreatedDate)
         };
     }
 
@@ -473,14 +500,20 @@ public class VisitorRepository : IVisitorRepository
 
         var request = await _context.VisitorRequests
             .Include(r => r.SocietyWingFlatConfig)
-                .ThenInclude(c => c.Wing)
+                .ThenInclude(c => c!.Wing)
             .Include(r => r.SocietyWingFlatConfig)
-                .ThenInclude(c => c.FlatType)
+                .ThenInclude(c => c!.FlatType)
             .FirstOrDefaultAsync(r => r.Id == dto.VisitorRequestId && r.SocietyId == societyId);
 
         if (request == null)
         {
-            throw new InvalidOperationException("Visitor request not found for your society.");
+            throw new KeyNotFoundException("Visitor request not found for your society.");
+        }
+
+        var checkedInStatus = await GetStatusByCodeAsync(VisitorStatusConstants.CheckedIn);
+        if (request.StatusId != checkedInStatus.Id)
+        {
+            throw new InvalidOperationException("Only currently checked-in visitors can be checked out.");
         }
 
         var activeVisit = await _context.VisitorVisits
@@ -504,7 +537,7 @@ public class VisitorRepository : IVisitorRepository
         await _notificationService.CreateVisitorCheckedOutNotification(request);
 
         var wing = request.Wing ?? request.SocietyWingFlatConfig?.Wing?.Name;
-        var flat = request.FlatNo?.ToString() ?? request.SocietyWingFlatConfig?.FlatNumber ?? request.SocietyWingFlatConfig?.FlatType?.Type;
+        var flat = ResolveFlatDisplay(request);
 
         return new VisitorVisitResponseDto
         {
@@ -513,8 +546,8 @@ public class VisitorRepository : IVisitorRepository
             VisitorName = request.VisitorName,
             Wing = wing,
             FlatNo = flat,
-            CheckInDateTime = activeVisit.CheckInDateTime,
-            CheckOutDateTime = activeVisit.CheckOutDateTime,
+            CheckInDateTime = SpecifyUtc(activeVisit.CheckInDateTime),
+            CheckOutDateTime = SpecifyUtc(activeVisit.CheckOutDateTime),
             CheckInSecurityUserId = activeVisit.CheckInSecurityUserId,
             CheckOutSecurityUserId = securityUser.Id,
             CheckOutSecurityUserName = securityUser.UserName ?? securityUser.Email,
@@ -522,17 +555,13 @@ public class VisitorRepository : IVisitorRepository
             StatusId = checkedOutStatus.Id,
             StatusCode = checkedOutStatus.Code,
             StatusName = checkedOutStatus.Name,
-            CreatedDate = activeVisit.CreatedDate
+            CreatedDate = SpecifyUtc(activeVisit.CreatedDate)
         };
     }
 
     public async Task<List<VisitorRequestResponseDto>> GetResidentRequestsAsync(int currentUserId)
     {
-        var resident = await GetResidentBySysmUserIdAsync(currentUserId);
-        if (resident == null)
-        {
-            return new List<VisitorRequestResponseDto>();
-        }
+        var resident = await GetApprovedResidentBySysmUserIdAsync(currentUserId);
 
         var requests = await _context.VisitorRequests
             .AsNoTracking()
@@ -540,9 +569,9 @@ public class VisitorRepository : IVisitorRepository
             .Include(r => r.SecurityUser)
             .Include(r => r.Society)
             .Include(r => r.SocietyWingFlatConfig)
-                .ThenInclude(c => c.Wing)
+                .ThenInclude(c => c!.Wing)
             .Include(r => r.SocietyWingFlatConfig)
-                .ThenInclude(c => c.FlatType)
+                .ThenInclude(c => c!.FlatType)
             .Include(r => r.Status)
             .Include(r => r.VisitorVisits)
             .Where(r => r.ResidentId == resident.Id)
@@ -565,9 +594,9 @@ public class VisitorRepository : IVisitorRepository
             .Include(r => r.SecurityUser)
             .Include(r => r.Society)
             .Include(r => r.SocietyWingFlatConfig)
-                .ThenInclude(c => c.Wing)
+                .ThenInclude(c => c!.Wing)
             .Include(r => r.SocietyWingFlatConfig)
-                .ThenInclude(c => c.FlatType)
+                .ThenInclude(c => c!.FlatType)
             .Include(r => r.Status)
             .Include(r => r.VisitorVisits)
             .Where(r => r.SocietyId == societyId &&
@@ -580,9 +609,9 @@ public class VisitorRepository : IVisitorRepository
 
     public async Task<List<VisitorRequestResponseDto>> GetCurrentlyInsideAsync(int currentUserId)
     {
-        int? societyId = await DeriveSocietyIdForUserAsync(currentUserId);
+        var (isGlobal, societyId) = await DeriveSocietyScopeForMonitoringAsync(currentUserId);
 
-        var activeVisits = await _context.VisitorVisits
+        var query = _context.VisitorVisits
             .AsNoTracking()
             .Include(v => v.VisitorRequest)
                 .ThenInclude(r => r.Resident)
@@ -592,25 +621,42 @@ public class VisitorRepository : IVisitorRepository
                 .ThenInclude(r => r.Society)
             .Include(v => v.VisitorRequest)
                 .ThenInclude(r => r.SocietyWingFlatConfig)
-                    .ThenInclude(c => c.Wing)
+                    .ThenInclude(c => c!.Wing)
             .Include(v => v.VisitorRequest)
                 .ThenInclude(r => r.SocietyWingFlatConfig)
-                    .ThenInclude(c => c.FlatType)
+                    .ThenInclude(c => c!.FlatType)
             .Include(v => v.VisitorRequest)
                 .ThenInclude(r => r.Status)
-            .Where(v => v.CheckInDateTime != null &&
-                        v.CheckOutDateTime == null &&
-                        (!societyId.HasValue || v.VisitorRequest.SocietyId == societyId.Value))
+            .Where(v => v.CheckInDateTime != null && v.CheckOutDateTime == null);
+
+        if (!isGlobal)
+        {
+            query = query.Where(v => v.VisitorRequest.SocietyId == societyId!.Value);
+        }
+
+        var activeVisits = await query
             .OrderByDescending(v => v.CheckInDateTime)
             .ToListAsync();
 
-        var requests = activeVisits.Select(v => v.VisitorRequest).Distinct().ToList();
-        return MapListToDto(requests);
+        // Deduplicate by VisitorRequestId (AsNoTracking creates distinct references per visit)
+        var deduplicated = activeVisits
+            .GroupBy(v => v.VisitorRequestId)
+            .Select(g => g.OrderByDescending(v => v.CheckInDateTime).First())
+            .ToList();
+
+        return deduplicated
+            .Select(visit => MapRequestWithVisitToDto(visit.VisitorRequest, visit))
+            .ToList();
     }
 
-    public async Task<List<VisitorRequestResponseDto>> GetSocietyHistoryAsync(int currentUserId)
+    public async Task<List<VisitorRequestResponseDto>> GetSocietyHistoryAsync(
+        int currentUserId,
+        string? statusCode = null,
+        string? visitType = null,
+        int page = 1,
+        int pageSize = 200)
     {
-        int? societyId = await DeriveSocietyIdForUserAsync(currentUserId);
+        var (isGlobal, societyId) = await DeriveSocietyScopeForMonitoringAsync(currentUserId);
 
         var query = _context.VisitorRequests
             .AsNoTracking()
@@ -618,21 +664,37 @@ public class VisitorRepository : IVisitorRepository
             .Include(r => r.SecurityUser)
             .Include(r => r.Society)
             .Include(r => r.SocietyWingFlatConfig)
-                .ThenInclude(c => c.Wing)
+                .ThenInclude(c => c!.Wing)
             .Include(r => r.SocietyWingFlatConfig)
-                .ThenInclude(c => c.FlatType)
+                .ThenInclude(c => c!.FlatType)
             .Include(r => r.Status)
             .Include(r => r.VisitorVisits)
             .AsQueryable();
 
-        if (societyId.HasValue)
+        if (!isGlobal)
         {
-            query = query.Where(r => r.SocietyId == societyId.Value);
+            query = query.Where(r => r.SocietyId == societyId!.Value);
         }
+
+        if (!string.IsNullOrWhiteSpace(statusCode))
+        {
+            var normalizedStatus = statusCode.Trim().ToUpperInvariant();
+            query = query.Where(r => r.Status != null && r.Status.Code.ToUpper() == normalizedStatus);
+        }
+
+        if (!string.IsNullOrWhiteSpace(visitType))
+        {
+            var normalizedType = visitType.Trim().ToUpperInvariant();
+            query = query.Where(r => r.VisitType != null && r.VisitType.ToUpper() == normalizedType);
+        }
+
+        var safePage = page < 1 ? 1 : page;
+        var safePageSize = pageSize < 1 ? 200 : Math.Min(pageSize, 500);
 
         var requests = await query
             .OrderByDescending(r => r.CreatedDate)
-            .Take(200)
+            .Skip((safePage - 1) * safePageSize)
+            .Take(safePageSize)
             .ToListAsync();
 
         return MapListToDto(requests);
@@ -642,11 +704,9 @@ public class VisitorRepository : IVisitorRepository
     {
         var (_, societyId) = await GetSecurityUserAndSocietyIdAsync(currentUserId);
 
-        var wings = await _context.PmSocietyWingFlatConfigs
+        return await _context.WingMasters
             .AsNoTracking()
-            .Where(c => c.SocietyId == societyId && c.IsActive && c.Wing.IsActive)
-            .Select(c => c.Wing)
-            .Distinct()
+            .Where(w => w.SocietyID == societyId && w.IsActive)
             .OrderBy(w => w.Name)
             .Select(w => new WingDto
             {
@@ -655,8 +715,6 @@ public class VisitorRepository : IVisitorRepository
                 Name = w.Name
             })
             .ToListAsync();
-
-        return wings;
     }
 
     public async Task<List<FloorDto>> GetSocietyFloorsAsync(int currentUserId, int wingId)
@@ -668,22 +726,27 @@ public class VisitorRepository : IVisitorRepository
 
         var (_, societyId) = await GetSecurityUserAndSocietyIdAsync(currentUserId);
 
-        var floors = await _context.PmSocietyWingFlatConfigs
+        var wingBelongsToSociety = await _context.WingMasters
             .AsNoTracking()
-            .Where(c => c.SocietyId == societyId && c.WingId == wingId && c.IsActive && c.Floor.IsActive)
-            .Select(c => c.Floor)
-            .Distinct()
+            .AnyAsync(w => w.Id == wingId && w.SocietyID == societyId && w.IsActive);
+
+        if (!wingBelongsToSociety)
+        {
+            return new List<FloorDto>();
+        }
+
+        return await _context.FloorMasters
+            .AsNoTracking()
+            .Where(f => f.SocietyID == societyId && f.WingID == wingId && f.IsActive)
             .OrderBy(f => f.FloorNumber)
             .Select(f => new FloorDto
             {
                 Id = f.Id,
-                Code = f.Code,
+                Code = f.Code ?? string.Empty,
                 Name = f.Name,
                 FloorNumber = f.FloorNumber
             })
             .ToListAsync();
-
-        return floors;
     }
 
     public async Task<List<FlatDto>> GetSocietyFlatsAsync(int currentUserId, int wingId, int floorId)
@@ -695,18 +758,24 @@ public class VisitorRepository : IVisitorRepository
 
         var (_, societyId) = await GetSecurityUserAndSocietyIdAsync(currentUserId);
 
-        var flats = await _context.PmSocietyWingFlatConfigs
+        return await _context.PmSocietyWingFlatConfigs
             .AsNoTracking()
-            .Where(c => c.SocietyId == societyId && c.WingId == wingId && c.FloorId == floorId && c.IsActive)
+            .Where(c => c.SocietyId == societyId &&
+                        c.WingId == wingId &&
+                        c.FloorId == floorId &&
+                        c.IsActive &&
+                        c.Wing.IsActive &&
+                        c.Wing.SocietyID == societyId &&
+                        c.Floor.IsActive &&
+                        c.Floor.SocietyID == societyId &&
+                        c.Floor.WingID == wingId)
             .OrderBy(fl => fl.FlatNumber ?? (fl.FlatType != null ? fl.FlatType.Type : ""))
             .Select(fl => new FlatDto
             {
                 Id = fl.Id,
-                Code = fl.FlatNumber ?? (fl.FlatType != null ? fl.FlatType.Type : string.Empty)
+                Code = fl.FlatNumber ?? (fl.FlatType != null ? fl.FlatType.Type : string.Empty) ?? string.Empty
             })
             .ToListAsync();
-
-        return flats;
     }
 
     public async Task<(object? Data, string? ErrorMessage)> LookupResidentAsync(int currentUserId, string? wing, int? flatNo)
@@ -716,20 +785,11 @@ public class VisitorRepository : IVisitorRepository
             return (null, "Wing and a valid flat number are required.");
         }
 
+        var (_, societyId) = await GetSecurityUserAndSocietyIdAsync(currentUserId);
         var normalizedWing = wing.Trim().ToUpperInvariant();
+        var flatNoString = flatNo.Value.ToString();
 
-        var societyId = await _context.SocietyUserMappings
-            .AsNoTracking()
-            .Where(x => x.UserId == currentUserId && x.IsActive)
-            .Select(x => x.SocietyId)
-            .FirstOrDefaultAsync();
-
-        if (societyId == 0)
-        {
-            return (null, "Authenticated security user is not mapped to an active society.");
-        }
-
-        var residentMapping = await _context.ResidentFlatMappings
+        var residentMappings = await _context.ResidentFlatMappings
             .AsNoTracking()
             .Include(m => m.Resident)
             .Include(m => m.SocietyWingFlatConfig)
@@ -737,27 +797,35 @@ public class VisitorRepository : IVisitorRepository
             .Include(m => m.SocietyWingFlatConfig)
                 .ThenInclude(c => c.FlatType)
             .Where(m => m.IsActive &&
+                        m.SocietyWingFlatConfig.IsActive &&
                         m.SocietyWingFlatConfig.SocietyId == societyId &&
-                        (m.SocietyWingFlatConfig.Wing.Code.ToUpper() == normalizedWing || m.SocietyWingFlatConfig.Wing.Name.ToUpper() == normalizedWing) &&
-                        (m.SocietyWingFlatConfig.FlatNumber == flatNo.ToString() || m.SocietyWingFlatConfig.FlatType.Type == flatNo.ToString()) &&
-                        m.Resident.Status == "Approved")
-            .FirstOrDefaultAsync();
+                        (m.SocietyWingFlatConfig.Wing.Code.ToUpper() == normalizedWing ||
+                         m.SocietyWingFlatConfig.Wing.Name.ToUpper() == normalizedWing) &&
+                        (m.SocietyWingFlatConfig.FlatNumber == flatNoString ||
+                         (m.SocietyWingFlatConfig.FlatType != null && m.SocietyWingFlatConfig.FlatType.Type == flatNoString)) &&
+                        m.Resident != null &&
+                        m.Resident.Status != null &&
+                        m.Resident.Status.ToUpper() == "APPROVED")
+            .ToListAsync();
 
-        if (residentMapping?.Resident != null)
+        var (resolved, resolutionError) = ResolveSingleApprovedMapping(residentMappings);
+        if (resolved == null)
         {
-            var res = residentMapping.Resident;
-            return (new
-            {
-                res.Id,
-                res.Name,
-                Wing = normalizedWing,
-                FlatNo = flatNo.Value,
-                SocietyWingFlatConfigId = residentMapping.SocietyWingFlatConfigId,
-                OwnershipType = residentMapping.OwnershipType
-            }, null);
+            return (null, resolutionError ?? $"No approved resident found for Wing {normalizedWing} and Flat {flatNo} in your society.");
         }
 
-        return (null, $"No approved resident found for Wing {normalizedWing} and Flat {flatNo} in your society.");
+        var res = resolved.Resident;
+        var flatDisplay = resolved.SocietyWingFlatConfig.FlatNumber ?? flatNoString;
+
+        return (new
+        {
+            res.Id,
+            res.Name,
+            Wing = resolved.SocietyWingFlatConfig.Wing?.Name ?? normalizedWing,
+            FlatNo = flatDisplay,
+            SocietyWingFlatConfigId = resolved.SocietyWingFlatConfigId,
+            OwnershipType = resolved.OwnershipType
+        }, null);
     }
 
     public async Task<(object? Data, string? ErrorMessage)> LookupResidentByFlatConfigAsync(int currentUserId, int wingId, int floorId, int flatId)
@@ -772,8 +840,19 @@ public class VisitorRepository : IVisitorRepository
         var config = await _context.PmSocietyWingFlatConfigs
             .AsNoTracking()
             .Include(c => c.Wing)
+            .Include(c => c.Floor)
             .Include(c => c.FlatType)
-            .FirstOrDefaultAsync(c => c.SocietyId == societyId && c.WingId == wingId && c.FloorId == floorId && (c.Id == flatId || c.FlatTypeId == flatId) && c.IsActive);
+            .FirstOrDefaultAsync(c =>
+                c.SocietyId == societyId &&
+                c.WingId == wingId &&
+                c.FloorId == floorId &&
+                c.Id == flatId &&
+                c.IsActive &&
+                c.Wing.IsActive &&
+                c.Wing.SocietyID == societyId &&
+                c.Floor.IsActive &&
+                c.Floor.SocietyID == societyId &&
+                c.Floor.WingID == wingId);
 
         if (config == null)
         {
@@ -783,31 +862,65 @@ public class VisitorRepository : IVisitorRepository
         var residentMappings = await _context.ResidentFlatMappings
             .AsNoTracking()
             .Include(m => m.Resident)
-            .Where(m => m.SocietyWingFlatConfigId == config.Id && m.IsActive && m.Resident.Status == "Approved")
+            .Where(m => m.SocietyWingFlatConfigId == config.Id &&
+                        m.IsActive &&
+                        m.Resident != null &&
+                        m.Resident.Status != null &&
+                        m.Resident.Status.ToUpper() == "APPROVED")
             .ToListAsync();
 
+        var flatDisplay = config.FlatNumber ?? config.FlatType?.Type ?? string.Empty;
         if (residentMappings.Count == 0)
         {
-            return (null, $"No approved resident found for Wing {config.Wing?.Name} Flat {config.FlatNumber ?? config.FlatType?.Type} in your society.");
+            return (null, $"No approved resident found for Wing {config.Wing?.Name} Flat {flatDisplay} in your society.");
         }
 
-        var primaryMapping = residentMappings.FirstOrDefault(m => m.IsPrimary) ?? residentMappings.FirstOrDefault();
-        var res = primaryMapping!.Resident;
+        var (resolved, resolutionError) = ResolveSingleApprovedMapping(residentMappings);
+        if (resolved == null)
+        {
+            return (null, resolutionError ?? "Unable to unambiguously resolve approved resident for this flat.");
+        }
 
-        int.TryParse(config.FlatNumber ?? config.FlatType?.Type, out int resolvedFlatNo);
+        var res = resolved.Resident;
 
         return (new
         {
             res.Id,
             res.Name,
             Wing = config.Wing?.Name,
-            FlatNo = resolvedFlatNo,
+            FlatNo = flatDisplay,
             SocietyWingFlatConfigId = config.Id,
-            OwnershipType = primaryMapping.OwnershipType
+            OwnershipType = resolved.OwnershipType
         }, null);
     }
 
     // Helper Methods
+    private static (ResidentFlatMapping? Mapping, string? Error) ResolveSingleApprovedMapping(List<ResidentFlatMapping> residentMappings)
+    {
+        if (residentMappings.Count == 0)
+        {
+            return (null, null);
+        }
+
+        var primaryMappings = residentMappings.Where(m => m.IsPrimary).ToList();
+        if (primaryMappings.Count == 1)
+        {
+            return (primaryMappings[0], null);
+        }
+
+        if (primaryMappings.Count > 1)
+        {
+            return (null, "Multiple primary approved residents are mapped to this flat. Please contact administration.");
+        }
+
+        if (residentMappings.Count == 1)
+        {
+            return (residentMappings[0], null);
+        }
+
+        return (null, "Multiple approved residents are mapped to this flat without a primary resident.");
+    }
+
     private async Task<VisitorStatus> GetStatusByCodeAsync(string code)
     {
         var normalizedCode = code.Trim().ToUpperInvariant();
@@ -830,93 +943,172 @@ public class VisitorRepository : IVisitorRepository
             .FirstOrDefaultAsync(r => r.UserId == sysmUserId);
     }
 
-    private async Task<(SysmUser User, int SocietyId)> GetSecurityUserAndSocietyIdAsync(int sysmUserId)
-    {
-        var user = await _context.SysmUsers
-            .AsNoTracking()
-            .FirstOrDefaultAsync(u => u.Id == sysmUserId && u.IsActive);
-
-        if (user == null)
-        {
-            throw new InvalidOperationException("Authenticated security user not found or inactive.");
-        }
-
-        var mapping = await _context.SocietyUserMappings
-            .AsNoTracking()
-            .FirstOrDefaultAsync(m => m.UserId == sysmUserId && m.IsActive);
-
-        if (mapping == null)
-        {
-            throw new InvalidOperationException("Security user is not associated with any active society.");
-        }
-
-        return (user, mapping.SocietyId);
-    }
-
-    private async Task<int?> DeriveSocietyIdForUserAsync(int sysmUserId)
+    private async Task<Resident> GetApprovedResidentBySysmUserIdAsync(int sysmUserId)
     {
         var user = await _context.SysmUsers
             .AsNoTracking()
             .Include(u => u.RoleNavigation)
-            .FirstOrDefaultAsync(u => u.Id == sysmUserId);
+            .FirstOrDefaultAsync(u => u.Id == sysmUserId && u.IsActive);
 
         if (user == null)
         {
-            return null;
+            throw new UnauthorizedAccessException("Authenticated resident account is inactive or missing.");
+        }
+
+        var roleCode = user.RoleNavigation?.Code ?? user.Role;
+        if (!string.Equals(roleCode, AppRoles.Resident, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new UnauthorizedAccessException("Only residents can perform this operation.");
+        }
+
+        var resident = await GetResidentBySysmUserIdAsync(sysmUserId);
+        if (resident == null)
+        {
+            throw new InvalidOperationException("Authenticated user is not registered as a resident.");
+        }
+
+        if (!string.Equals(resident.Status, "Approved", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new UnauthorizedAccessException("Resident account is not approved.");
+        }
+
+        return resident;
+    }
+
+    private async Task<(SysmUser User, int SocietyId)> GetSecurityUserAndSocietyIdAsync(int sysmUserId)
+    {
+        var user = await _context.SysmUsers
+            .AsNoTracking()
+            .Include(u => u.RoleNavigation)
+            .FirstOrDefaultAsync(u => u.Id == sysmUserId && u.IsActive);
+
+        if (user == null)
+        {
+            throw new UnauthorizedAccessException("Authenticated security user not found or inactive.");
+        }
+
+        var roleCode = user.RoleNavigation?.Code ?? user.Role;
+        if (!string.Equals(roleCode, AppRoles.Security, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new UnauthorizedAccessException("Only security personnel can perform gate operations.");
+        }
+
+        var mapping = await _context.SocietySecurityMappings
+            .AsNoTracking()
+            .FirstOrDefaultAsync(m => m.UserID == sysmUserId && m.IsActive);
+
+        if (mapping == null)
+        {
+            throw new UnauthorizedAccessException("Security user is not associated with any active society.");
+        }
+
+        return (user, mapping.SocietyID);
+    }
+
+    private async Task<(bool IsGlobal, int? SocietyId)> DeriveSocietyScopeForMonitoringAsync(int sysmUserId)
+    {
+        var user = await _context.SysmUsers
+            .AsNoTracking()
+            .Include(u => u.RoleNavigation)
+            .FirstOrDefaultAsync(u => u.Id == sysmUserId && u.IsActive);
+
+        if (user == null)
+        {
+            throw new UnauthorizedAccessException("Authenticated user not found or inactive.");
         }
 
         var roleCode = user.RoleNavigation?.Code ?? user.Role;
 
-        if (roleCode == AppRoles.SuperAdmin)
+        if (string.Equals(roleCode, AppRoles.SuperAdmin, StringComparison.OrdinalIgnoreCase))
         {
-            return null; // Global access
+            return (true, null);
         }
 
-        if (roleCode == AppRoles.SocietyAdmin || roleCode == AppRoles.Security)
+        if (string.Equals(roleCode, AppRoles.Security, StringComparison.OrdinalIgnoreCase))
         {
-            var mapping = await _context.SocietyUserMappings
+            var mapping = await _context.SocietySecurityMappings
                 .AsNoTracking()
-                .FirstOrDefaultAsync(m => m.UserId == sysmUserId && m.IsActive);
-            return mapping?.SocietyId;
-        }
+                .FirstOrDefaultAsync(m => m.UserID == sysmUserId && m.IsActive);
 
-        if (roleCode == AppRoles.Resident)
-        {
-            var resident = await GetResidentBySysmUserIdAsync(sysmUserId);
-            if (resident != null)
+            if (mapping == null)
             {
-                var flatMapping = await _context.ResidentFlatMappings
-                    .AsNoTracking()
-                    .Include(m => m.SocietyWingFlatConfig)
-                    .FirstOrDefaultAsync(m => m.ResidentId == resident.Id && m.IsActive);
-                return flatMapping?.SocietyWingFlatConfig?.SocietyId;
+                throw new UnauthorizedAccessException("Security user is not associated with any active society.");
             }
+
+            return (false, mapping.SocietyID);
         }
 
-        return null;
+        if (string.Equals(roleCode, AppRoles.SocietyAdmin, StringComparison.OrdinalIgnoreCase))
+        {
+            var adminAccount = await _context.PmAdminAccounts
+                .AsNoTracking()
+                .FirstOrDefaultAsync(a => a.IsActive &&
+                    ((user.AdminID.HasValue && a.ID == user.AdminID.Value) ||
+                     (user.Email != null && a.Email.ToLower() == user.Email.ToLower())));
+
+            if (adminAccount == null)
+            {
+                throw new UnauthorizedAccessException("SocietyAdmin is not associated with any active society.");
+            }
+
+            return (false, adminAccount.SocietyID);
+        }
+
+        throw new UnauthorizedAccessException("You are not authorized to access society visitor records.");
     }
 
     private async Task<VisitorRequestResponseDto> MapToResponseDtoAsync(VisitorRequest request)
     {
         if (request.Status == null && request.StatusId.HasValue)
         {
-            request.Status = await _context.VisitorStatuses.FindAsync(request.StatusId.Value);
+            request.Status = await _context.VisitorStatuses
+                .AsNoTracking()
+                .FirstOrDefaultAsync(s => s.Id == request.StatusId.Value);
         }
 
         if (request.Resident == null)
         {
-            request.Resident = await _context.Residents.FindAsync(request.ResidentId) ?? new Resident();
+            request.Resident = await _context.Residents
+                .AsNoTracking()
+                .FirstOrDefaultAsync(r => r.Id == request.ResidentId) ?? new Resident();
         }
 
-        //if (request.Society == null && request.SocietyId.HasValue)
-        //{
-        //    request.Society = await _context.PmAccount.FindAsync(request.SocietyId.Value);
-        //}
+        if (request.Society == null && request.SocietyId.HasValue)
+        {
+            request.Society = await _context.PmAccounts
+                .AsNoTracking()
+                .FirstOrDefaultAsync(s => s.ID == request.SocietyId.Value);
+        }
+
+        if (request.SocietyWingFlatConfig == null && request.SocietyWingFlatConfigId.HasValue)
+        {
+            request.SocietyWingFlatConfig = await _context.PmSocietyWingFlatConfigs
+                .AsNoTracking()
+                .Include(c => c.Wing)
+                .Include(c => c.FlatType)
+                .FirstOrDefaultAsync(c => c.Id == request.SocietyWingFlatConfigId.Value);
+        }
 
         var activeVisit = request.VisitorVisits?.OrderByDescending(v => v.CreatedDate).FirstOrDefault();
+        return MapRequestWithVisitToDto(request, activeVisit);
+    }
 
-        var wingName = request.Wing ?? request.SocietyWingFlatConfig?.Wing?.Name;
-        var flatCode = request.FlatNo?.ToString() ?? request.SocietyWingFlatConfig?.FlatNumber ?? request.SocietyWingFlatConfig?.FlatType?.Type;
+    private List<VisitorRequestResponseDto> MapListToDto(List<VisitorRequest> requests)
+    {
+        return requests.Select(request =>
+        {
+            var activeVisit = request.VisitorVisits?.OrderByDescending(v => v.CreatedDate).FirstOrDefault();
+            return MapRequestWithVisitToDto(request, activeVisit);
+        }).ToList();
+    }
+
+    private static VisitorRequestResponseDto MapRequestWithVisitToDto(VisitorRequest request, VisitorVisit? activeVisit)
+    {
+        var wingName = !string.IsNullOrWhiteSpace(request.Wing)
+            ? request.Wing
+            : request.SocietyWingFlatConfig?.Wing?.Name;
+
+        var flatCode = ResolveFlatDisplay(request);
 
         return new VisitorRequestResponseDto
         {
@@ -930,62 +1122,57 @@ public class VisitorRepository : IVisitorRepository
             ResidentName = request.Resident?.Name ?? "Resident",
             SecurityUserId = request.SecurityUserId,
             SecurityUserName = request.SecurityUser?.UserName ?? request.SecurityUser?.Email,
-            CreatedDate = request.CreatedDate,
-            RespondedDate = request.RespondedDate,
-            AcknowledgedDate = request.AcknowledgedDate,
+            CreatedDate = SpecifyUtc(request.CreatedDate),
+            RespondedDate = SpecifyUtc(request.RespondedDate),
+            AcknowledgedDate = SpecifyUtc(request.AcknowledgedDate),
             VisitorPhotoUrl = request.VisitorPhotoUrl,
             SocietyId = request.SocietyId,
-            SocietyName = request.Society?.Name,
+            SocietyName = request.Society?.SocName,
             SocietyWingFlatConfigId = request.SocietyWingFlatConfigId,
             VisitType = request.VisitType,
-            ExpectedArrivalDateTime = request.ExpectedArrivalDateTime,
-            OTPExpiresAt = request.OTPExpiresAt,
-            OTPVerifiedAt = request.OTPVerifiedAt,
+            ExpectedArrivalDateTime = SpecifyUtc(request.ExpectedArrivalDateTime),
+            OTPExpiresAt = SpecifyUtc(request.OTPExpiresAt),
+            OTPVerifiedAt = SpecifyUtc(request.OTPVerifiedAt),
             StatusId = request.StatusId,
             StatusCode = request.Status?.Code,
             StatusName = request.Status?.Name,
-            CheckInDateTime = activeVisit?.CheckInDateTime,
-            CheckOutDateTime = activeVisit?.CheckOutDateTime
+            CheckInDateTime = SpecifyUtc(activeVisit?.CheckInDateTime),
+            CheckOutDateTime = SpecifyUtc(activeVisit?.CheckOutDateTime)
         };
     }
 
-    private List<VisitorRequestResponseDto> MapListToDto(List<VisitorRequest> requests)
+    private static string? ResolveFlatDisplay(VisitorRequest request)
     {
-        return requests.Select(request =>
+        if (!string.IsNullOrWhiteSpace(request.SocietyWingFlatConfig?.FlatNumber))
         {
-            var activeVisit = request.VisitorVisits?.OrderByDescending(v => v.CreatedDate).FirstOrDefault();
-            var wingName = request.Wing ?? request.SocietyWingFlatConfig?.Wing?.Name;
-            var flatCode = request.FlatNo?.ToString() ?? request.SocietyWingFlatConfig?.FlatNumber ?? request.SocietyWingFlatConfig?.FlatType?.Type;
+            return request.SocietyWingFlatConfig.FlatNumber;
+        }
 
-            return new VisitorRequestResponseDto
-            {
-                Id = request.Id,
-                VisitorName = request.VisitorName,
-                VisitorPhone = request.VisitorPhone,
-                Purpose = request.Purpose,
-                Wing = wingName,
-                FlatNo = flatCode,
-                ResidentId = request.ResidentId,
-                ResidentName = request.Resident?.Name ?? "Resident",
-                SecurityUserId = request.SecurityUserId,
-                SecurityUserName = request.SecurityUser?.UserName ?? request.SecurityUser?.Email,
-                CreatedDate = request.CreatedDate,
-                RespondedDate = request.RespondedDate,
-                AcknowledgedDate = request.AcknowledgedDate,
-                VisitorPhotoUrl = request.VisitorPhotoUrl,
-                SocietyId = request.SocietyId,
-                SocietyName = request.Society?.Name,
-                SocietyWingFlatConfigId = request.SocietyWingFlatConfigId,
-                VisitType = request.VisitType,
-                ExpectedArrivalDateTime = request.ExpectedArrivalDateTime,
-                OTPExpiresAt = request.OTPExpiresAt,
-                OTPVerifiedAt = request.OTPVerifiedAt,
-                StatusId = request.StatusId,
-                StatusCode = request.Status?.Code,
-                StatusName = request.Status?.Name,
-                CheckInDateTime = activeVisit?.CheckInDateTime,
-                CheckOutDateTime = activeVisit?.CheckOutDateTime
-            };
-        }).ToList();
+        if (request.FlatNo is > 0)
+        {
+            return request.FlatNo.Value.ToString();
+        }
+
+        return request.SocietyWingFlatConfig?.FlatType?.Type;
+    }
+
+    private static DateTime NormalizeInputUtc(DateTime dt)
+    {
+        return dt.Kind switch
+        {
+            DateTimeKind.Utc => dt,
+            DateTimeKind.Local => dt.ToUniversalTime(),
+            _ => DateTime.SpecifyKind(dt, DateTimeKind.Utc)
+        };
+    }
+
+    private static DateTime SpecifyUtc(DateTime dt)
+    {
+        return dt.Kind == DateTimeKind.Utc ? dt : DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+    }
+
+    private static DateTime? SpecifyUtc(DateTime? dt)
+    {
+        return dt.HasValue ? SpecifyUtc(dt.Value) : null;
     }
 }

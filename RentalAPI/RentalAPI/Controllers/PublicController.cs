@@ -34,7 +34,7 @@ public class PublicController : ControllerBase
 
         var trimmedCode = code.Trim();
 
-        var society = await _context.PmAccount
+        var society = await _context.PmAccounts
             .AsNoTracking()
             .FirstOrDefaultAsync(s => s.Code == trimmedCode);
 
@@ -97,14 +97,14 @@ public class PublicController : ControllerBase
 
 
     [HttpGet("societies/{societyId}/wings/{wingId}/floors/{floorId}/flats")]
-    public async Task<IActionResult> GetFlatsForWing(int societyId, int wingId)
+    public async Task<IActionResult> GetFlatsForWing(int societyId, int wingId, int floorId)
     {
         var configs = await _context.PmSocietyWingFlatConfigs
             .AsNoTracking()
             .Include(c => c.Wing)
             .Include(c => c.Floor)
             .Include(c => c.FlatType)
-            .Where(c => c.SocietyId == societyId && c.WingId == wingId && c.IsActive)
+            .Where(c => c.SocietyId == societyId && c.WingId == wingId && c.FloorId == floorId && c.IsActive)
             .OrderBy(c => c.Floor != null ? c.Floor.Name : "")
             //.ThenBy(c => c.FlatNumber ?? (c.FlatType != null ? c.FlatType.Type : ""))
             .Select(c => new

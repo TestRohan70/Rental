@@ -48,71 +48,93 @@ public class AuthController : ControllerBase
             return Unauthorized(new { Message = "User account is inactive." });
         }
         var roleCode = user.RoleNavigation?.Code ?? AppRoles.Resident;
-        
-        
-        
-        if(roleCode== "SOCIETYADMIN")
-        {
 
-            var account = await _context.PmAdminAccounts.FirstOrDefaultAsync(p => p.Email == user.Email && p.IsActive);
+        int? societyId = null;
+
+        if (roleCode == AppRoles.SocietyAdmin)
+        {
+            var account = await _context.PmAdminAccounts
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.IsActive &&
+                    ((user.AdminID.HasValue && p.ID == user.AdminID.Value) ||
+                     (user.Email != null && p.Email.ToLower() == user.Email.ToLower())));
+
             bool isValidPassword = false;
 
-            if (account != null &&
-                !string.IsNullOrWhiteSpace(account.PasswordHash))
+            if (account != null && !string.IsNullOrWhiteSpace(account.PasswordHash))
             {
                 var hasher = new PasswordHasher<PmAdminAccount>();
-
-                var result = hasher.VerifyHashedPassword(
-                    account,
-                    account.PasswordHash,
-                    dto.Password
-                );
-
-                isValidPassword =
-                    result != PasswordVerificationResult.Failed;
+                var result = hasher.VerifyHashedPassword(account, account.PasswordHash, dto.Password);
+                isValidPassword = result != PasswordVerificationResult.Failed;
             }
-
-
+            else
+            {
+                isValidPassword = VerifySysmUserPassword(user, dto.Password);
+            }
 
             if (!isValidPassword)
             {
                 return Unauthorized(new { Message = "Invalid Username or Password." });
             }
 
-
-
-        }
-
-
-
-
-        int? societyId = null;
-        if (roleCode == AppRoles.SocietyAdmin || roleCode == AppRoles.Security)
-        {
-            //var userMapping = await _context.SocietyUserMappings
-            //    .FirstOrDefaultAsync(m => m.UserId == user.Id && m.IsActive);
-            //societyId = userMapping?.SocietyId;
-            societyId = await _context.PmAdminAccounts.Where(p => p.Email == user.Email && p.IsActive)
-                         .Select(p => (int?)p.SocietyID)
-                         .FirstOrDefaultAsync();
-        }
-
-        if (roleCode == "RESIDENT")
-        {
-            if (user.Resident == null)
+            societyId = account?.SocietyID;
+            if (!societyId.HasValue)
             {
-                return Unauthorized(new
-                {
-                    Message = "Resident profile not found."
-                });
+                return Unauthorized(new { Message = "SocietyAdmin is not associated with an active society." });
+            }
+        }
+        else
+        {
+            if (!VerifySysmUserPassword(user, dto.Password))
+            {
+                return Unauthorized(new { Message = "Invalid Username or Password." });
             }
 
-            if (user.Resident.Status == "Pending")
+            if (roleCode == AppRoles.Security)
             {
-                return Unauthorized(new
+                societyId = await _context.SocietySecurityMappings
+                    .AsNoTracking()
+                    .Where(m => m.UserID == user.Id && m.IsActive)
+                    .Select(m => (int?)m.SocietyID)
+                    .FirstOrDefaultAsync();
+
+                if (!societyId.HasValue)
                 {
-                    Message = "Your account is pending For approval."
-                });
+                    return Unauthorized(new { Message = "Security user is not associated with an active society." });
+                }
+            }
+            else if (roleCode == AppRoles.Resident)
+            {
+                if (user.Resident == null)
+                {
+                    return Unauthorized(new
+                    {
+                        Message = "Resident profile not found."
+                    });
+                }
+
+                if (string.Equals(user.Resident.Status, "Pending", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Unauthorized(new
+                    {
+                        Message = "Your account is pending approval."
+                    });
+                }
+
+                if (!string.Equals(user.Resident.Status, "Approved", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Unauthorized(new
+                    {
+                        Message = "Your resident account is not approved."
+                    });
+                }
+
+                societyId = await _context.ResidentFlatMappings
+                    .AsNoTracking()
+                    .Where(m => m.ResidentId == user.Resident.Id && m.IsActive)
+                    .OrderByDescending(m => m.IsPrimary)
+                    .Select(m => (int?)m.SocietyWingFlatConfig.SocietyId)
+                    .FirstOrDefaultAsync();
             }
         }
 
@@ -131,6 +153,42 @@ public class AuthController : ControllerBase
             SocietyId = societyId,
             ResidentId = residentId
         });
+    }
+
+    private static bool VerifySysmUserPassword(SysmUser user, string password)
+    {
+        if (string.IsNullOrWhiteSpace(user.Password) || string.IsNullOrEmpty(password))
+        {
+            return false;
+        }
+
+        if (user.Password.StartsWith("$2", StringComparison.Ordinal))
+        {
+            try
+            {
+                return BCrypt.Net.BCrypt.Verify(password, user.Password);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        if (user.Password.StartsWith("AQAAAA", StringComparison.Ordinal))
+        {
+            try
+            {
+                var hasher = new PasswordHasher<SysmUser>();
+                var result = hasher.VerifyHashedPassword(user, user.Password, password);
+                return result != PasswordVerificationResult.Failed;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        return string.Equals(user.Password, password, StringComparison.Ordinal);
     }
 
     [HttpPost("resident-login")]

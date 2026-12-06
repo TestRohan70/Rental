@@ -153,7 +153,7 @@ namespace RentalAPI.Repository
 
         public async Task<SocietyUserMapping> CreateSocietyAdmin(CreateSocietyAdminDto dto)
         {
-            var society = await _context.PmAccount.FirstOrDefaultAsync(s => s.ID == dto.SocietyId);
+            var society = await _context.PmAccounts.FirstOrDefaultAsync(s => s.ID == dto.SocietyId);
             if (society == null)
             {
                 throw new KeyNotFoundException("Specified society does not exist.");
