@@ -1,55 +1,61 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using RentalAPI.Constants;
-using RentalAPI.DTO;
-using RentalAPI.Repository;
-using RentalAPI.Repository.IRepository;
-using System;
-using System.Security.Claims;
+using Premisus.Application.Common.Interfaces;
+using Premisus.Application.Features.ResidentManagement.DTOs;
+using Premisus.Application.Features.ResidentManagement.Interfaces;
+using Premisus.Application.Features.SecurityManagement.DTOs;
+using Premisus.Application.Features.SecurityManagement.Interfaces;
+using Premisus.Domain.Constants;
 using System.Threading.Tasks;
 
 namespace RentalAPI.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize(Roles = AppRoles.SocietyAdmin)]
 public class AdminController : ControllerBase
 {
-    private readonly IAdminRepository _adminRepository;
-    private readonly IResidentRepository _residentRepository;
+    private readonly IResidentApprovalService _residentApprovalService;
+    private readonly IResidentService _residentService;
+    private readonly ISecurityStaffService _securityStaffService;
+    private readonly ICurrentUser _currentUser;
+    private readonly ITenantContext _tenantContext;
 
-    public AdminController(IAdminRepository adminRepository, IResidentRepository residentRepository)
+    public AdminController(
+        IResidentApprovalService residentApprovalService,
+        IResidentService residentService,
+        ISecurityStaffService securityStaffService,
+        ICurrentUser currentUser,
+        ITenantContext tenantContext)
     {
-        _adminRepository = adminRepository;
-        _residentRepository = residentRepository;
+        _residentApprovalService = residentApprovalService;
+        _residentService = residentService;
+        _securityStaffService = securityStaffService;
+        _currentUser = currentUser;
+        _tenantContext = tenantContext;
     }
 
     [HttpGet("pendingResidents")]
     public async Task<IActionResult> GetPendingResidents()
-        {
-        var societyIdClaim = User.FindFirst("SocietyId")?.Value;
-        if (!int.TryParse(societyIdClaim, out var societyId))
-        {
-            return Unauthorized(new { Message = "SocietyId not found in token." });
-        }
-        var residents = await _adminRepository.GetPendingResidents(societyId);
+    {
+        var societyId = await _tenantContext.GetRequiredSocietyIdAsync();
+        var residents = await _residentApprovalService.GetPendingResidentsAsync(societyId);
         return Ok(residents);
     }
-    [HttpGet("ApprovedResidents")] 
+
+    [HttpGet("ApprovedResidents")]
     public async Task<IActionResult> GetApprovedResidents()
     {
-        var societyIdClaim = User.FindFirst("SocietyId")?.Value;
-        if (!int.TryParse(societyIdClaim, out var societyId))
-        {
-            return Unauthorized(new { Message = "SocietyId not found in token." });
-        }
-        var residents = await _adminRepository.GetApprovedResidents(societyId);
+        var societyId = await _tenantContext.GetRequiredSocietyIdAsync();
+        var residents = await _residentApprovalService.GetApprovedResidentsAsync(societyId);
         return Ok(residents);
     }
 
     [HttpPut("approve/{id}")]
     public async Task<IActionResult> ApproveResident(int id)
     {
-        var result = await _adminRepository.ApproveResident(id);
+        var societyId = await _tenantContext.GetRequiredSocietyIdAsync();
+        var result = await _residentApprovalService.ApproveResidentAsync(id, societyId);
         if (!result)
         {
             return NotFound();
@@ -61,7 +67,8 @@ public class AdminController : ControllerBase
     [HttpPut("reject/{id}")]
     public async Task<IActionResult> RejectResident(int id)
     {
-        var result = await _adminRepository.RejectResident(id);
+        var societyId = await _tenantContext.GetRequiredSocietyIdAsync();
+        var result = await _residentApprovalService.RejectResidentAsync(id, societyId);
         if (!result)
         {
             return NotFound();
@@ -71,90 +78,35 @@ public class AdminController : ControllerBase
     }
 
     [HttpPost("resident")]
-    public async Task<IActionResult> RegisterResidentByAdmin(
-        [FromQuery] int? adminUserId,
-        [FromBody] CreateResidentUserDto dto)
+    public async Task<IActionResult> RegisterResidentByAdmin([FromBody] CreateResidentUserDto dto)
     {
-        try
-        {
-            int resolvedAdminId = GetAuthenticatedUserId(adminUserId);
-            var result = await _residentRepository.RegisterResidentByAdmin(resolvedAdminId, dto);
-            return Ok(result);
-        }
-        catch (InvalidOperationException ex)
-        {
-            if (ex.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(new { message = ex.Message });
-            }
-
-            return BadRequest(new { message = ex.Message });
-        }
+        var adminUserId = _currentUser.GetRequiredUserId();
+        await _tenantContext.GetRequiredSocietyIdAsync();
+        var result = await _residentService.RegisterResidentByAdminAsync(adminUserId, dto);
+        return Ok(result);
     }
 
     [HttpPost("gate-staff")]
-    public async Task<IActionResult> RegisterGateStaff(
-        [FromQuery] int? adminId,
-        [FromBody] CreateSecurityUserDto dto)
+    public async Task<IActionResult> RegisterGateStaff([FromBody] CreateSecurityUserDto dto)
     {
-        try
+        var username = _currentUser.UserName;
+        if (string.IsNullOrWhiteSpace(username))
         {
-            var username = User?.Identity?.Name;
-
-            if (string.IsNullOrWhiteSpace(username))
-                return Unauthorized(new { message = "User is not authenticated." });
-
-            int admin = await _adminRepository
-                .GetAdminAccountIdByUsernameAsync(username);
-
-            var result = await _adminRepository.RegisterSecurityStaff(admin, dto);
-            return Ok(new
-            {
-                message = "Gate security staff created successfully.",
-                result.Id,
-                result.UserName,
-                result.Email
-            });
+            return Unauthorized(new { message = "User is not authenticated." });
         }
-        catch (InvalidOperationException ex)
-        {
-            if (ex.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(new { message = ex.Message });
-            }
 
-            return BadRequest(new { message = ex.Message });
-        }
+        await _tenantContext.GetRequiredSocietyIdAsync();
+        var result = await _securityStaffService.RegisterGateStaffAsync(username, dto);
+        return Ok(result);
     }
 
     [HttpGet("gate-staff")]
-    public async Task<IActionResult> GetGateStaff([FromQuery] int? adminId)
+    public async Task<IActionResult> GetGateStaff()
     {
-        int resolvedAdminId = GetAuthenticatedUserId(adminId);
-        if (!await _adminRepository.IsAdmin(resolvedAdminId))
-        {
-            return BadRequest(new { message = "Only administrators can view gate security staff." });
-        }
+        var adminUserId = _currentUser.GetRequiredUserId();
+        await _tenantContext.GetRequiredSocietyIdAsync();
 
-        var data = await _adminRepository.GetGateSecurityStaff(resolvedAdminId);
+        var data = await _securityStaffService.GetGateSecurityStaffAsync(adminUserId);
         return Ok(data);
     }
-
-    private int GetAuthenticatedUserId(int? fallbackId)
-    {
-        var claimValue = User?.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (int.TryParse(claimValue, out int userId) && userId > 0)
-        {
-            return userId;
-        }
-
-        return fallbackId ?? 0;
-    }
-
-
-
-
-
-
-
 }

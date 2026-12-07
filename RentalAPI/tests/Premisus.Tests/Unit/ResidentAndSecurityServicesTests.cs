@@ -1,0 +1,564 @@
+using FluentAssertions;
+using Premisus.Application.Common.Interfaces;
+using Premisus.Application.Features.NotificationManagement.Interfaces;
+using Premisus.Application.Features.ResidentManagement.DTOs;
+using Premisus.Application.Features.ResidentManagement.Interfaces;
+using Premisus.Application.Features.ResidentManagement.Services;
+using Premisus.Application.Features.SecurityManagement.DTOs;
+using Premisus.Application.Features.SecurityManagement.Interfaces;
+using Premisus.Application.Features.SecurityManagement.Services;
+using Premisus.Application.Features.SocietyManagement.DTOs;
+using Premisus.Application.Features.SocietyManagement.Interfaces;
+using Premisus.Application.Features.SocietyManagement.Services;
+using Premisus.Domain.Constants;
+using Premisus.Domain.Entities;
+using Xunit;
+
+namespace Premisus.UnitTests;
+
+[Trait("Category", "Unit")]
+public class ResidentAndSecurityServicesTests
+{
+    private sealed class FakeUnitOfWork : IUnitOfWork
+    {
+        public int SaveChangesCount { get; private set; }
+        public int TransactionCount { get; private set; }
+
+        public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+        {
+            SaveChangesCount++;
+            return Task.FromResult(1);
+        }
+
+        public async Task ExecuteInTransactionAsync(Func<CancellationToken, Task> operation, CancellationToken cancellationToken = default)
+        {
+            TransactionCount++;
+            await operation(cancellationToken);
+        }
+
+        public async Task<T> ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken cancellationToken = default)
+        {
+            TransactionCount++;
+            return await operation(cancellationToken);
+        }
+    }
+
+    private sealed class FakePasswordHasher : IPasswordHasherService
+    {
+        public string HashPassword(string password) => $"HASH({password})";
+        public string HashIdentityPassword(string password) => $"IDHASH({password})";
+        public bool VerifyPassword(string hashedPassword, string providedPassword) => hashedPassword == $"HASH({providedPassword})";
+        public bool VerifyStrictHash(string hashedPassword, string providedPassword) => hashedPassword == $"HASH({providedPassword})";
+        public bool RequiresBcryptUpgrade(string? hashedPassword) => false;
+    }
+
+    private sealed class FakeNotificationService : INotificationService
+    {
+        public readonly List<Resident> ResidentNotifications = new();
+
+        public Task CreateResidentRegistrationNotification(Resident resident)
+        {
+            ResidentNotifications.Add(resident);
+            return Task.CompletedTask;
+        }
+
+        public Task CreateUnplannedVisitorNotification(VisitorRequest request) => Task.CompletedTask;
+        public Task CreateUnplannedVisitorApprovedNotification(VisitorRequest request) => Task.CompletedTask;
+        public Task CreateUnplannedVisitorRejectedNotification(VisitorRequest request) => Task.CompletedTask;
+        public Task CreatePlannedVisitorCreatedNotification(VisitorRequest request) => Task.CompletedTask;
+        public Task CreateVisitorCheckedInNotification(VisitorRequest request) => Task.CompletedTask;
+        public Task CreateVisitorCheckedOutNotification(VisitorRequest request) => Task.CompletedTask;
+    }
+
+    private sealed class FakeResidentRepository : IResidentRepository
+    {
+        public readonly List<SysmUser> Users = new();
+        public readonly List<Resident> Residents = new();
+        public readonly List<ResidentFlatMapping> Mappings = new();
+        public readonly Dictionary<int, FlatConfigSummary> FlatConfigs = new();
+        public readonly Dictionary<int, int> AdminSocietyByUserId = new();
+        public bool HasOwnerForFlat { get; set; }
+        public int? ResidentRoleId { get; set; } = 3;
+
+        private int _nextUserId = 100;
+        private int _nextResidentId = 200;
+        private int _nextMappingId = 300;
+
+        public Task<List<ResidentResponseDto>> GetAllScopedAsync(int? societyId, int? onlyResidentUserId = null) =>
+            Task.FromResult(Residents
+                .Where(r => r.Status != "Inactive" &&
+                    (Users.FirstOrDefault(u => u.Id == r.UserId)?.IsActive ?? true))
+                .Select(r => new ResidentResponseDto { Id = r.Id, Name = r.Name, Status = r.Status })
+                .ToList());
+
+        public Task<ResidentResponseDto?> GetByIdScopedAsync(int id, int? societyId, int? onlyResidentUserId = null) =>
+            Task.FromResult<ResidentResponseDto?>(null);
+
+        public Task<bool> EmailExistsAsync(string email, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Users.Any(u => u.Email == email));
+
+        public Task<int?> GetRoleIdByCodeAsync(string roleCode, CancellationToken cancellationToken = default) =>
+            Task.FromResult(roleCode == AppRoles.Resident ? ResidentRoleId : null);
+
+        public Task<int?> ResolveSocietyAdminSocietyIdAsync(int adminUserId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(AdminSocietyByUserId.TryGetValue(adminUserId, out var socId) ? socId : (int?)null);
+
+        public Task<FlatConfigSummary?> GetActiveFlatConfigSummaryAsync(int configId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(FlatConfigs.TryGetValue(configId, out var cfg) ? cfg : null);
+
+        public Task<bool> HasActiveNonRejectedOwnerForFlatAsync(int configId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(HasOwnerForFlat);
+
+        public Task AddUserAsync(SysmUser user, CancellationToken cancellationToken = default)
+        {
+            if (user.Id == 0) user.Id = _nextUserId++;
+            Users.Add(user);
+            return Task.CompletedTask;
+        }
+
+        public Task AddResidentAsync(Resident resident, CancellationToken cancellationToken = default)
+        {
+            if (resident.Id == 0) resident.Id = _nextResidentId++;
+            Residents.Add(resident);
+            return Task.CompletedTask;
+        }
+
+        public Task AddResidentFlatMappingAsync(ResidentFlatMapping mapping, CancellationToken cancellationToken = default)
+        {
+            if (mapping.Id == 0) mapping.Id = _nextMappingId++;
+            Mappings.Add(mapping);
+            return Task.CompletedTask;
+        }
+
+        public Task<Resident?> GetResidentForUpdateScopedAsync(int id, int? societyId, int? onlyResidentUserId = null, CancellationToken cancellationToken = default)
+        {
+            var r = Residents.FirstOrDefault(x => x.Id == id && x.Status != "Inactive");
+            if (r != null && onlyResidentUserId.HasValue && r.UserId != onlyResidentUserId.Value) r = null;
+            return Task.FromResult(r);
+        }
+
+        public Task<Resident?> GetResidentForDeleteScopedAsync(int id, int? societyId, CancellationToken cancellationToken = default)
+        {
+            var r = Residents.FirstOrDefault(x => x.Id == id && x.Status != "Inactive");
+            if (r != null)
+            {
+                r.User = Users.FirstOrDefault(u => u.Id == r.UserId);
+                if (r.User is { IsActive: false })
+                {
+                    return Task.FromResult<Resident?>(null);
+                }
+
+                r.FlatMappings = Mappings.Where(m => m.ResidentId == r.Id).ToList();
+                if (societyId.HasValue && !r.FlatMappings.Any(m => m.IsActive))
+                {
+                    return Task.FromResult<Resident?>(null);
+                }
+            }
+            return Task.FromResult(r);
+        }
+    }
+
+    private sealed class FakePmAdminAccountRepository : IPmAdminAccountRepository
+    {
+        public readonly HashSet<int> Societies = new() { 1 };
+        public readonly List<PmAdminAccount> Accounts = new();
+        public readonly List<SysmUser> Users;
+        public Role? AdminRole { get; set; } = new() { Id = 2, Code = AppRoles.SocietyAdmin, Name = "Society Admin" };
+        private int _nextAccountId = 700;
+        private int _nextUserId = 800;
+
+        public FakePmAdminAccountRepository(List<SysmUser> users)
+        {
+            Users = users;
+        }
+
+        public Task<bool> SocietyExistsAsync(int societyId) =>
+            Task.FromResult(Societies.Contains(societyId));
+
+        public Task<bool> HasActiveSocietyAdminAsync(int societyId) =>
+            Task.FromResult(Accounts.Any(a => a.SocietyID == societyId && a.IsActive));
+
+        public Task<bool> EmailExistsAsync(string email)
+        {
+            var normalized = email.Trim().ToLowerInvariant();
+            return Task.FromResult(
+                Users.Any(u => u.Email != null && u.Email.ToLowerInvariant() == normalized) ||
+                Accounts.Any(a => a.Email.ToLowerInvariant() == normalized));
+        }
+
+        public Task<bool> UsernameExistsAsync(string username)
+        {
+            var normalized = username.Trim().ToLowerInvariant();
+            return Task.FromResult(
+                Users.Any(u => u.UserName != null && u.UserName.ToLowerInvariant() == normalized) ||
+                Accounts.Any(a => a.Username.ToLowerInvariant() == normalized));
+        }
+
+        public Task<Role?> GetRoleByCodeAsync(string roleCode) =>
+            Task.FromResult(AdminRole != null && AdminRole.Code == roleCode ? AdminRole : null);
+
+        public Task<PmAdminAccount> AddAccountAsync(PmAdminAccount account)
+        {
+            account.ID = _nextAccountId++;
+            Accounts.Add(account);
+            return Task.FromResult(account);
+        }
+
+        public Task AddUserAsync(SysmUser user)
+        {
+            if (user.Id == 0) user.Id = _nextUserId++;
+            Users.Add(user);
+            return Task.CompletedTask;
+        }
+
+        public Task<List<PmAdminAccount>> GetAllAsync() => Task.FromResult(Accounts.ToList());
+
+        public Task<List<PmAdminAccount>> GetByIdAsync(int societyId) =>
+            Task.FromResult(Accounts.Where(a => a.SocietyID == societyId).ToList());
+    }
+
+    private sealed class FakeAdminRepository : IAdminRepository
+    {
+        public readonly List<SysmUser> Users = new();
+        public readonly List<SocietySecurityMapping> SecurityMappings = new();
+        public readonly List<SocietyUserMapping> SocietyUserMappings = new();
+        public readonly List<Resident> Residents = new();
+        public readonly HashSet<int> ExistingSocieties = new() { 1 };
+        public readonly HashSet<int> SocietiesWithAdmin = new();
+        public readonly Dictionary<string, int> AdminAccountByUsername = new(StringComparer.Ordinal);
+        public readonly Dictionary<int, int> SocietyByAdminAccountId = new();
+        public readonly Dictionary<string, int> RolesByCode = new()
+        {
+            [AppRoles.SocietyAdmin] = 2,
+            [AppRoles.Security] = 4
+        };
+
+        private int _nextUserId = 500;
+        private int _nextMapId = 600;
+
+        public Task<List<PendingResidentDto>> GetPendingResidents(int societyId) =>
+            Task.FromResult(new List<PendingResidentDto> { new() { Id = 1, Name = "Pending One", Status = "Pending" } });
+
+        public Task<List<PendingResidentDto>> GetApprovedResidents(int societyId) =>
+            Task.FromResult(new List<PendingResidentDto> { new() { Id = 2, Name = "Approved One", Status = "Approved" } });
+
+        public Task<Resident?> GetResidentForStatusUpdateAsync(int residentId, int societyId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Residents.FirstOrDefault(r => r.Id == residentId && r.FlatMappings.Any(fm => fm.IsActive && fm.SocietyWingFlatConfig.SocietyId == societyId)));
+
+        public Task<List<SysmUser>> GetGateSecurityStaff(int adminUserId) =>
+            Task.FromResult(Users.Where(u => u.RoleId == 4).ToList());
+
+        public Task<int?> GetActiveAdminAccountIdByUsernameAsync(string username, CancellationToken cancellationToken = default) =>
+            Task.FromResult(AdminAccountByUsername.TryGetValue(username, out var id) ? id : (int?)null);
+
+        public Task<int?> GetActiveAdminSocietyIdByAccountIdAsync(int adminAccountId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(SocietyByAdminAccountId.TryGetValue(adminAccountId, out var sId) ? sId : (int?)null);
+
+        public Task<bool> SocietyExistsAsync(int societyId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(ExistingSocieties.Contains(societyId));
+
+        public Task<bool> SocietyHasActiveSocietyAdminAsync(int societyId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(SocietiesWithAdmin.Contains(societyId));
+
+        public Task<bool> UserExistsByEmailOrUserNameAsync(string email, string userName, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Users.Any(u => u.Email == email || u.UserName == userName));
+
+        public Task<int?> GetRoleIdByCodeAsync(string roleCode, CancellationToken cancellationToken = default) =>
+            Task.FromResult(RolesByCode.TryGetValue(roleCode, out var id) ? id : (int?)null);
+
+        public Task AddUserAsync(SysmUser user, CancellationToken cancellationToken = default)
+        {
+            if (user.Id == 0) user.Id = _nextUserId++;
+            Users.Add(user);
+            return Task.CompletedTask;
+        }
+
+        public Task AddSocietySecurityMappingAsync(SocietySecurityMapping mapping, CancellationToken cancellationToken = default)
+        {
+            mapping.ID = _nextMapId++;
+            SecurityMappings.Add(mapping);
+            return Task.CompletedTask;
+        }
+
+        public Task AddAndSaveSocietyUserMappingAsync(SocietyUserMapping mapping, CancellationToken cancellationToken = default)
+        {
+            mapping.Id = _nextMapId++;
+            SocietyUserMappings.Add(mapping);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakeSocietyAlertRepository : ISocietyAlertRepository
+    {
+        public readonly List<SocietyAlert> Alerts = new();
+
+        public Task<SocietyAlert> CreateAsync(int createdBySecurityId, CreateSocietyAlertDto dto) =>
+            throw new NotSupportedException("SocietyAlert functionality is not present in the current database schema.");
+
+        public Task<List<SocietyAlert>> GetAllAsync() => Task.FromResult(Alerts);
+
+        public Task<List<SocietyAlert>> GetBySecurityIdAsync(int securityId) =>
+            Task.FromResult(Alerts.Where(a => a.CreatedBySecurityId == securityId).ToList());
+    }
+
+    [Fact]
+    public async Task ResidentService_SelfRegisterAsync_ValidatesOwnershipHashesPasswordCommitsTransactionAndNotifies()
+    {
+        var repo = new FakeResidentRepository();
+        repo.FlatConfigs[1] = new FlatConfigSummary(1, 1, 10, 20, 30);
+        var uow = new FakeUnitOfWork();
+        var notifications = new FakeNotificationService();
+        var sut = new ResidentService(repo, uow, new FakePasswordHasher(), notifications);
+
+        await FluentActions.Invoking(() => sut.SelfRegisterAsync(new SelfRegisterResidentDto
+        {
+            Name = "Bad Type",
+            Email = "bad@test.local",
+            Password = "Password@123",
+            SocietyWingFlatConfigId = 1,
+            OwnershipType = "Guest"
+        })).Should().ThrowAsync<ArgumentException>().WithMessage("*Allowed values: Owner, Tenant*");
+
+        var created = await sut.SelfRegisterAsync(new SelfRegisterResidentDto
+        {
+            Name = "  Alice Owner  ",
+            Email = "  alice@test.local  ",
+            Password = "Password@123",
+            SocietyWingFlatConfigId = 1,
+            OwnershipType = "owner"
+        });
+
+        created.Name.Should().Be("Alice Owner");
+        created.Status.Should().Be("Pending");
+        uow.TransactionCount.Should().Be(1);
+        uow.SaveChangesCount.Should().Be(3);
+        repo.Users.Should().ContainSingle(u => u.Email == "alice@test.local" && u.Password == "HASH(Password@123)");
+        repo.Mappings.Should().ContainSingle(m => m.OwnershipType == "Owner" && m.IsPrimary);
+        notifications.ResidentNotifications.Should().ContainSingle(r => r.Id == created.Id);
+
+        repo.HasOwnerForFlat = true;
+        await FluentActions.Invoking(() => sut.SelfRegisterAsync(new SelfRegisterResidentDto
+        {
+            Name = "Second Owner",
+            Email = "alice2@test.local",
+            Password = "Password@123",
+            SocietyWingFlatConfigId = 1,
+            OwnershipType = "Owner"
+        })).Should().ThrowAsync<InvalidOperationException>().WithMessage("An active owner is already registered for this flat.");
+    }
+
+    [Fact]
+    public async Task ResidentService_RegisterByAdminUpdateAndDelete_EnforceSocietyIsolationAndTransactions()
+    {
+        var repo = new FakeResidentRepository();
+        repo.AdminSocietyByUserId[2] = 1;
+        repo.FlatConfigs[1] = new FlatConfigSummary(1, 1, 10, 20, 30);
+        repo.FlatConfigs[2] = new FlatConfigSummary(2, 2, 11, 21, 31);
+        var uow = new FakeUnitOfWork();
+        var notifications = new FakeNotificationService();
+        var sut = new ResidentService(repo, uow, new FakePasswordHasher(), notifications);
+
+        await FluentActions.Invoking(() => sut.RegisterResidentByAdminAsync(2, new CreateResidentUserDto
+        {
+            Name = "Cross Society",
+            Email = "cross@test.local",
+            Password = "Password@123",
+            SocietyWingFlatConfigId = 2
+        })).Should().ThrowAsync<InvalidOperationException>().WithMessage("You can only register residents in your assigned society.");
+
+        var approved = await sut.RegisterResidentByAdminAsync(2, new CreateResidentUserDto
+        {
+            Name = "  Bob Resident  ",
+            Email = "bob@test.local",
+            Password = "Password@123",
+            SocietyWingFlatConfigId = 1
+        });
+
+        approved.Status.Should().Be("Approved");
+        approved.ApprovedBy.Should().Be(2);
+        notifications.ResidentNotifications.Should().BeEmpty();
+
+        var updated = await sut.UpdateScopedAsync(approved.Id, new UpdateResidentDto
+        {
+            Name = "  Bob Updated  ",
+            Address = "  Flat 101  ",
+            Parking = true,
+            NoofParking = 1
+        }, societyId: 1);
+
+        updated.Should().NotBeNull();
+        updated!.Name.Should().Be("Bob Updated");
+        updated.Address.Should().Be("Flat 101");
+
+        var deleted = await sut.DeleteScopedAsync(approved.Id, societyId: 1);
+        deleted.Should().BeTrue();
+        repo.Residents.Should().ContainSingle();
+        repo.Residents.Single().Status.Should().Be("Inactive");
+        repo.Users.Should().ContainSingle();
+        repo.Users.Single().IsActive.Should().BeFalse();
+        repo.Mappings.Should().ContainSingle();
+        repo.Mappings.Single().IsActive.Should().BeFalse();
+        repo.Mappings.Single().EndDate.Should().NotBeNull();
+
+        var repeatedDelete = await sut.DeleteScopedAsync(approved.Id, societyId: 1);
+        repeatedDelete.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ResidentService_DeleteScopedAsync_DeactivatesAllActiveMappings_InSingleTransaction()
+    {
+        var repo = new FakeResidentRepository();
+        var user = new SysmUser { Id = 101, Email = "multi@test.local", IsActive = true };
+        var resident = new Resident { Id = 201, UserId = 101, Name = "Multi Flat", Status = "Approved" };
+        repo.Users.Add(user);
+        repo.Residents.Add(resident);
+        repo.Mappings.AddRange(new[]
+        {
+            new ResidentFlatMapping { Id = 1, ResidentId = 201, SocietyWingFlatConfigId = 1, IsActive = true, IsPrimary = true },
+            new ResidentFlatMapping { Id = 2, ResidentId = 201, SocietyWingFlatConfigId = 2, IsActive = true, IsPrimary = false }
+        });
+        var uow = new FakeUnitOfWork();
+        var sut = new ResidentService(repo, uow, new FakePasswordHasher(), new FakeNotificationService());
+
+        var result = await sut.DeleteScopedAsync(201, societyId: null);
+
+        result.Should().BeTrue();
+        uow.TransactionCount.Should().Be(1);
+        uow.SaveChangesCount.Should().Be(1);
+        resident.Status.Should().Be("Inactive");
+        user.IsActive.Should().BeFalse();
+        repo.Mappings.Should().OnlyContain(m => !m.IsActive && m.EndDate.HasValue);
+        (await repo.GetAllScopedAsync(null)).Should().BeEmpty();
+        (await sut.DeleteScopedAsync(201, societyId: null)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ResidentApprovalService_ApprovesAndRejectsWithinSocietyScopeOnly()
+    {
+        var repo = new FakeAdminRepository();
+        repo.Residents.Add(new Resident
+        {
+            Id = 10,
+            Name = "Target",
+            Status = "Pending",
+            FlatMappings = new List<ResidentFlatMapping>
+            {
+                new() { IsActive = true, SocietyWingFlatConfig = new PmSocietyWingFlatConfig { SocietyId = 1 } }
+            }
+        });
+        var uow = new FakeUnitOfWork();
+        var sut = new ResidentApprovalService(repo, uow);
+
+        (await sut.GetPendingResidentsAsync(1)).Should().ContainSingle();
+        (await sut.GetApprovedResidentsAsync(1)).Should().ContainSingle();
+
+        (await sut.ApproveResidentAsync(10, societyId: 2)).Should().BeFalse();
+        uow.SaveChangesCount.Should().Be(0);
+
+        (await sut.ApproveResidentAsync(10, societyId: 1)).Should().BeTrue();
+        repo.Residents.Single().Status.Should().Be("Approved");
+        uow.SaveChangesCount.Should().Be(1);
+
+        (await sut.RejectResidentAsync(10, societyId: 1)).Should().BeTrue();
+        repo.Residents.Single().Status.Should().Be("Rejected");
+        uow.SaveChangesCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task SocietyAdminProvisioningService_ValidatesPreconditionsAndDelegatesToCanonicalPmAdminAccountService()
+    {
+        var adminRepo = new FakeAdminRepository();
+        var pmAdminRepo = new FakePmAdminAccountRepository(adminRepo.Users);
+        var uow = new FakeUnitOfWork();
+        var hasher = new FakePasswordHasher();
+        var canonicalService = new PmAdminAccountService(pmAdminRepo, hasher, uow);
+        var sut = new SocietyAdminProvisioningService(canonicalService);
+
+        await FluentActions.Invoking(() => sut.CreateSocietyAdminAsync(new CreateSocietyAdminDto
+        {
+            SocietyId = 0,
+            UserName = "sa0",
+            Email = "sa0@test.local",
+            Password = "Password@123"
+        })).Should().ThrowAsync<ArgumentException>();
+
+        await FluentActions.Invoking(() => sut.CreateSocietyAdminAsync(new CreateSocietyAdminDto
+        {
+            SocietyId = 99,
+            UserName = "sa99",
+            Email = "sa99@test.local",
+            Password = "Password@123"
+        })).Should().ThrowAsync<KeyNotFoundException>();
+
+        var result = await sut.CreateSocietyAdminAsync(new CreateSocietyAdminDto
+        {
+            SocietyId = 1,
+            UserName = "  admin_one  ",
+            Email = "  admin1@test.local  ",
+            Password = "Password@123"
+        });
+
+        result.SocietyId.Should().Be(1);
+        uow.TransactionCount.Should().Be(1);
+        pmAdminRepo.Accounts.Should().ContainSingle(a =>
+            a.ID == result.Id &&
+            a.SocietyID == 1 &&
+            a.Username == "admin_one" &&
+            a.Email == "admin1@test.local" &&
+            a.PasswordHash == "IDHASH(Password@123)" &&
+            a.IsActive);
+        adminRepo.Users.Should().ContainSingle(u =>
+            u.Id == result.UserId &&
+            u.AdminID == result.Id &&
+            u.RoleId == 2 &&
+            u.UserName == "admin_one" &&
+            u.Password == "IDHASH(Password@123)" &&
+            u.IsActive);
+        adminRepo.SocietyUserMappings.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SecurityStaffAndAlertServices_EnforceAuthGuardsProvisionStaffAndMapDtos()
+    {
+        var adminRepo = new FakeAdminRepository();
+        adminRepo.AdminAccountByUsername["admin1"] = 7;
+        adminRepo.SocietyByAdminAccountId[7] = 1;
+        var uow = new FakeUnitOfWork();
+        var staffSut = new SecurityStaffService(adminRepo, uow, new FakePasswordHasher());
+
+        await FluentActions.Invoking(() => staffSut.RegisterGateStaffAsync("", new CreateSecurityUserDto()))
+            .Should().ThrowAsync<UnauthorizedAccessException>();
+
+        var created = await staffSut.RegisterGateStaffAsync("admin1", new CreateSecurityUserDto
+        {
+            Name = "Gate Guard",
+            Email = "guard@test.local",
+            Password = "Password@123"
+        });
+
+        created.Id.Should().BeGreaterThan(0);
+        created.UserName.Should().Be("Gate Guard");
+        adminRepo.Users.Single().Password.Should().Be("HASH(Password@123)");
+        adminRepo.SecurityMappings.Should().ContainSingle(m => m.SocietyID == 1 && m.UserID == created.Id);
+
+        var list = await staffSut.GetGateSecurityStaffAsync(2);
+        list.Should().ContainSingle(g => g.Email == "guard@test.local" && g.Role == "Security");
+
+        var alertRepo = new FakeSocietyAlertRepository();
+        alertRepo.Alerts.Add(new SocietyAlert
+        {
+            Id = 5,
+            Title = "Gate Alert",
+            Message = "Main gate check",
+            AlertType = "General",
+            CreatedBySecurityId = 4,
+            CreatedDate = DateTime.UtcNow
+        });
+        var alertSut = new SocietyAlertService(alertRepo);
+        var alerts = await alertSut.GetBySecurityIdAsync(4);
+        alerts.Should().ContainSingle(a => a.Title == "Gate Alert");
+
+        await FluentActions.Invoking(() => alertSut.CreateAsync(4, new CreateSocietyAlertDto()))
+            .Should().ThrowAsync<NotSupportedException>();
+    }
+}

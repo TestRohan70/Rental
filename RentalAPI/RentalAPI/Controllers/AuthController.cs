@@ -1,199 +1,49 @@
-using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using RentalAPI.Constants;
-using RentalAPI.DTO;
-using RentalAPI.Models;
-using RentalAPI.Repository;
+using Microsoft.AspNetCore.RateLimiting;
+using Premisus.Application.Features.Authentication.DTOs;
+using Premisus.Application.Features.Authentication.Interfaces;
+using Premisus.Application.Features.Authentication.Services;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace RentalAPI.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[AllowAnonymous]
 public class AuthController : ControllerBase
 {
-    private readonly AppDbContext _context;
-    private readonly JwtService _jwt;
+    private readonly IAuthService _authService;
 
-    public AuthController(AppDbContext context, JwtService jwt)
+    public AuthController(IAuthService authService)
     {
-        _context = context;
-        _jwt = jwt;
+        _authService = authService;
     }
 
     [HttpPost("login")]
-    public async Task<IActionResult> Login([FromBody] LoginDto dto)
+    [EnableRateLimiting("auth-login")]
+    public async Task<IActionResult> Login([FromBody] LoginDto dto, CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(dto.UserName) || string.IsNullOrWhiteSpace(dto.Password))
+        var result = await _authService.LoginAsync(dto, cancellationToken);
+        if (result.IsFailure)
         {
-            return BadRequest(new { Message = "UserName/Email and Password are required." });
+            if (string.Equals(result.ErrorCode, AuthService.ValidationErrorCode, StringComparison.Ordinal))
+            {
+                return BadRequest(new { Message = result.Error });
+            }
+
+            return Unauthorized(new { Message = result.Error });
         }
 
-        var input = dto.UserName.Trim();
-
-        var user = await _context.SysmUsers
-            .Include(u => u.RoleNavigation)
-            .Include(u => u.Resident)
-            .FirstOrDefaultAsync(u =>
-                (u.UserName != null && u.UserName.ToLower() == input.ToLower()) ||
-                (u.Email != null && u.Email.ToLower() == input.ToLower()));
-
-        if (user == null)
-        {
-            return Unauthorized(new { Message = "Invalid Username or Password." });
-        }
-
-        if (!user.IsActive)
-        {
-            return Unauthorized(new { Message = "User account is inactive." });
-        }
-        var roleCode = user.RoleNavigation?.Code ?? AppRoles.Resident;
-
-        int? societyId = null;
-
-        if (roleCode == AppRoles.SocietyAdmin)
-        {
-            var account = await _context.PmAdminAccounts
-                .AsNoTracking()
-                .FirstOrDefaultAsync(p => p.IsActive &&
-                    ((user.AdminID.HasValue && p.ID == user.AdminID.Value) ||
-                     (user.Email != null && p.Email.ToLower() == user.Email.ToLower())));
-
-            bool isValidPassword = false;
-
-            if (account != null && !string.IsNullOrWhiteSpace(account.PasswordHash))
-            {
-                var hasher = new PasswordHasher<PmAdminAccount>();
-                var result = hasher.VerifyHashedPassword(account, account.PasswordHash, dto.Password);
-                isValidPassword = result != PasswordVerificationResult.Failed;
-            }
-            else
-            {
-                isValidPassword = VerifySysmUserPassword(user, dto.Password);
-            }
-
-            if (!isValidPassword)
-            {
-                return Unauthorized(new { Message = "Invalid Username or Password." });
-            }
-
-            societyId = account?.SocietyID;
-            if (!societyId.HasValue)
-            {
-                return Unauthorized(new { Message = "SocietyAdmin is not associated with an active society." });
-            }
-        }
-        else
-        {
-            if (!VerifySysmUserPassword(user, dto.Password))
-            {
-                return Unauthorized(new { Message = "Invalid Username or Password." });
-            }
-
-            if (roleCode == AppRoles.Security)
-            {
-                societyId = await _context.SocietySecurityMappings
-                    .AsNoTracking()
-                    .Where(m => m.UserID == user.Id && m.IsActive)
-                    .Select(m => (int?)m.SocietyID)
-                    .FirstOrDefaultAsync();
-
-                if (!societyId.HasValue)
-                {
-                    return Unauthorized(new { Message = "Security user is not associated with an active society." });
-                }
-            }
-            else if (roleCode == AppRoles.Resident)
-            {
-                if (user.Resident == null)
-                {
-                    return Unauthorized(new
-                    {
-                        Message = "Resident profile not found."
-                    });
-                }
-
-                if (string.Equals(user.Resident.Status, "Pending", StringComparison.OrdinalIgnoreCase))
-                {
-                    return Unauthorized(new
-                    {
-                        Message = "Your account is pending approval."
-                    });
-                }
-
-                if (!string.Equals(user.Resident.Status, "Approved", StringComparison.OrdinalIgnoreCase))
-                {
-                    return Unauthorized(new
-                    {
-                        Message = "Your resident account is not approved."
-                    });
-                }
-
-                societyId = await _context.ResidentFlatMappings
-                    .AsNoTracking()
-                    .Where(m => m.ResidentId == user.Resident.Id && m.IsActive)
-                    .OrderByDescending(m => m.IsPrimary)
-                    .Select(m => (int?)m.SocietyWingFlatConfig.SocietyId)
-                    .FirstOrDefaultAsync();
-            }
-        }
-
-        int? residentId = user.Resident?.Id;
-
-        var token = _jwt.GenerateToken(user, roleCode, societyId);
-
-        return Ok(new
-        {
-            Token = token,
-            UserId = user.Id,
-            UserName = user.UserName ?? user.Email,
-            Email = user.Email,
-            RoleId = user.RoleId,
-            Role = roleCode,
-            SocietyId = societyId,
-            ResidentId = residentId
-        });
-    }
-
-    private static bool VerifySysmUserPassword(SysmUser user, string password)
-    {
-        if (string.IsNullOrWhiteSpace(user.Password) || string.IsNullOrEmpty(password))
-        {
-            return false;
-        }
-
-        if (user.Password.StartsWith("$2", StringComparison.Ordinal))
-        {
-            try
-            {
-                return BCrypt.Net.BCrypt.Verify(password, user.Password);
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        if (user.Password.StartsWith("AQAAAA", StringComparison.Ordinal))
-        {
-            try
-            {
-                var hasher = new PasswordHasher<SysmUser>();
-                var result = hasher.VerifyHashedPassword(user, user.Password, password);
-                return result != PasswordVerificationResult.Failed;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        return string.Equals(user.Password, password, StringComparison.Ordinal);
+        return Ok(result.Value);
     }
 
     [HttpPost("resident-login")]
-    public async Task<IActionResult> ResidentLogin([FromBody] LoginDto dto)
+    [EnableRateLimiting("auth-login")]
+    public async Task<IActionResult> ResidentLogin([FromBody] LoginDto dto, CancellationToken cancellationToken = default)
     {
-        return await Login(dto);
+        return await Login(dto, cancellationToken);
     }
 }

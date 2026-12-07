@@ -1,49 +1,49 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using RentalAPI.DTO;
-using RentalAPI.Repository.IRepository;
-using System;
+using Premisus.Application.Common.Interfaces;
+using Premisus.Application.Features.SecurityManagement.DTOs;
+using Premisus.Application.Features.SecurityManagement.Interfaces;
+using Premisus.Domain.Constants;
 using System.Threading.Tasks;
 
 namespace RentalAPI.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize(Roles = AppRoles.Security)]
 public class SecurityController : ControllerBase
 {
-    private readonly ISocietyAlertRepository _alertRepository;
+    private readonly ISocietyAlertService _alertService;
+    private readonly ICurrentUser _currentUser;
+    private readonly ITenantContext _tenantContext;
 
-    public SecurityController(ISocietyAlertRepository alertRepository)
+    public SecurityController(
+        ISocietyAlertService alertService,
+        ICurrentUser currentUser,
+        ITenantContext tenantContext)
     {
-        _alertRepository = alertRepository;
+        _alertService = alertService;
+        _currentUser = currentUser;
+        _tenantContext = tenantContext;
     }
 
     [HttpPost("alerts")]
-    public async Task<IActionResult> CreateAlert(
-        [FromQuery] int createdById,
-        [FromBody] CreateSocietyAlertDto dto)
+    public async Task<IActionResult> CreateAlert([FromBody] CreateSocietyAlertDto dto)
     {
-        try
-        {
-            var result = await _alertRepository.CreateAsync(createdBySecurityId: createdById, dto: dto);
-            return Ok(result);
-        }
-        catch (Exception ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        var securityUserId = _currentUser.GetRequiredUserId();
+        await _tenantContext.GetRequiredSocietyIdAsync();
+
+        var result = await _alertService.CreateAsync(createdBySecurityId: securityUserId, dto: dto);
+        return Ok(result);
     }
 
     [HttpGet("alerts")]
-    public async Task<IActionResult> GetAlerts([FromQuery] int createdById)
+    public async Task<IActionResult> GetAlerts()
     {
-        try
-        {
-            var data = await _alertRepository.GetBySecurityIdAsync(createdById);
-            return Ok(data);
-        }
-        catch (Exception ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        var securityUserId = _currentUser.GetRequiredUserId();
+        await _tenantContext.GetRequiredSocietyIdAsync();
+
+        var data = await _alertService.GetBySecurityIdAsync(securityUserId);
+        return Ok(data);
     }
 }

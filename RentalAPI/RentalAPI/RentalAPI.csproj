@@ -23,6 +23,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Premisus.Application\Premisus.Application.csproj" />
+    <ProjectReference Include="..\Premisus.Infrastructure\Premisus.Infrastructure.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Folder Include="Data\" />
   </ItemGroup>
 

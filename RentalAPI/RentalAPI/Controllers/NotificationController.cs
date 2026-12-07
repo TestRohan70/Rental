@@ -1,9 +1,9 @@
-using System.Security.Claims;
-using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using RentalAPI.Models;
+using Premisus.Application.Common.Interfaces;
+using Premisus.Application.Features.NotificationManagement.Interfaces;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace RentalAPI.Controllers;
 
@@ -12,88 +12,46 @@ namespace RentalAPI.Controllers;
 [Authorize]
 public class NotificationController : ControllerBase
 {
-    private readonly AppDbContext _context;
+    private readonly INotificationQueryService _notificationQueryService;
+    private readonly ICurrentUser _currentUser;
 
-    public NotificationController(AppDbContext context)
+    public NotificationController(
+        INotificationQueryService notificationQueryService,
+        ICurrentUser currentUser)
     {
-        _context = context;
-    }
-
-    private int GetCurrentUserId()
-    {
-        var claim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        if (int.TryParse(claim, out int userId))
-        {
-            return userId;
-        }
-        throw new System.UnauthorizedAccessException("User ID claim missing from token.");
+        _notificationQueryService = notificationQueryService;
+        _currentUser = currentUser;
     }
 
     [HttpGet]
-    public async Task<IActionResult> GetMyNotifications()
+    public async Task<IActionResult> GetMyNotifications(CancellationToken cancellationToken)
     {
-        var userId = GetCurrentUserId();
-        var notifications = await _context.Notifications
-            .AsNoTracking()
-            .Where(n => n.UserId == userId)
-            .OrderByDescending(n => n.CreatedDate)
-            .Take(100)
-            .Select(n => new
-            {
-                n.Id,
-                n.UserId,
-                n.ResidentId,
-                n.Title,
-                n.Message,
-                n.IsRead,
-                CreatedDate = DateTime.SpecifyKind(n.CreatedDate, DateTimeKind.Utc)
-            })
-            .ToListAsync();
-
+        var userId = _currentUser.GetRequiredUserId();
+        var notifications = await _notificationQueryService.GetForUserAsync(userId, cancellationToken);
         return Ok(notifications);
     }
 
     [HttpGet("unread-count")]
-    public async Task<IActionResult> GetUnreadCount()
+    public async Task<IActionResult> GetUnreadCount(CancellationToken cancellationToken)
     {
-        var userId = GetCurrentUserId();
-        var unreadCount = await _context.Notifications
-            .AsNoTracking()
-            .CountAsync(n => n.UserId == userId && !n.IsRead);
-
-        return Ok(new { unreadCount });
+        var userId = _currentUser.GetRequiredUserId();
+        var result = await _notificationQueryService.GetUnreadCountAsync(userId, cancellationToken);
+        return Ok(result);
     }
 
     [HttpPost("{id:int}/read")]
-    public async Task<IActionResult> MarkAsRead(int id)
+    public async Task<IActionResult> MarkAsRead(int id, CancellationToken cancellationToken)
     {
-        var userId = GetCurrentUserId();
-        var notification = await _context.Notifications
-            .FirstOrDefaultAsync(n => n.Id == id && n.UserId == userId);
-
-        if (notification != null)
-        {
-            notification.IsRead = true;
-            await _context.SaveChangesAsync();
-        }
-
+        var userId = _currentUser.GetRequiredUserId();
+        await _notificationQueryService.MarkAsReadAsync(userId, id, cancellationToken);
         return Ok(new { success = true });
     }
 
     [HttpPost("read-all")]
-    public async Task<IActionResult> MarkAllAsRead()
+    public async Task<IActionResult> MarkAllAsRead(CancellationToken cancellationToken)
     {
-        var userId = GetCurrentUserId();
-        var unread = await _context.Notifications
-            .Where(n => n.UserId == userId && !n.IsRead)
-            .ToListAsync();
-
-        foreach (var n in unread)
-        {
-            n.IsRead = true;
-        }
-
-        await _context.SaveChangesAsync();
+        var userId = _currentUser.GetRequiredUserId();
+        await _notificationQueryService.MarkAllAsReadAsync(userId, cancellationToken);
         return Ok(new { success = true });
     }
 }

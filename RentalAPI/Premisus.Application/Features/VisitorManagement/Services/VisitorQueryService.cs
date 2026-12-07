@@ -1,0 +1,226 @@
+using Premisus.Application.Features.VisitorManagement.DTOs;
+using Premisus.Application.Features.VisitorManagement.Interfaces;
+using Premisus.Domain.Constants;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Premisus.Application.Features.VisitorManagement.Services;
+
+/// <summary>
+/// Application query service for visitor feeds, active visits, society history, and unit resident lookups.
+/// </summary>
+public sealed class VisitorQueryService : IVisitorQueryService
+{
+    private readonly IVisitorRepository _repository;
+    private readonly IPhotoUrlSigner? _photoUrlSigner;
+
+    public VisitorQueryService(
+        IVisitorRepository repository,
+        IPhotoUrlSigner? photoUrlSigner = null)
+    {
+        _repository = repository;
+        _photoUrlSigner = photoUrlSigner;
+    }
+
+    public async Task<List<VisitorRequestResponseDto>> GetResidentRequestsAsync(
+        int currentUserId,
+        CancellationToken cancellationToken = default)
+    {
+        var resident = await VisitorRequestMapper.GetApprovedResidentBySysmUserIdAsync(_repository, currentUserId, cancellationToken);
+        var requests = await _repository.GetResidentRequestsWithDetailsAsync(resident.Id, cancellationToken);
+        return VisitorRequestMapper.MapListToDto(requests, _photoUrlSigner);
+    }
+
+    public async Task<List<VisitorRequestResponseDto>> GetGateRequestsAsync(
+        int currentUserId,
+        CancellationToken cancellationToken = default)
+    {
+        var securityContext = await VisitorRequestMapper.GetSecurityUserContextAsync(_repository, currentUserId, cancellationToken);
+        var pendingStatus = await VisitorRequestMapper.GetRequiredStatusByCodeAsync(_repository, VisitorStatusConstants.Pending, cancellationToken);
+        var approvedStatus = await VisitorRequestMapper.GetRequiredStatusByCodeAsync(_repository, VisitorStatusConstants.Approved, cancellationToken);
+
+        var requests = await _repository.GetGateRequestsWithDetailsAsync(
+            securityContext.SocietyId, pendingStatus.Id, approvedStatus.Id, cancellationToken);
+
+        return VisitorRequestMapper.MapListToDto(requests, _photoUrlSigner);
+    }
+
+    public async Task<List<VisitorRequestResponseDto>> GetCurrentlyInsideAsync(
+        int currentUserId,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = await VisitorRequestMapper.DeriveMonitoringScopeAsync(_repository, currentUserId, cancellationToken);
+        var activeVisits = await _repository.GetActiveVisitsWithRequestDetailsAsync(
+            scope.IsGlobal ? null : scope.SocietyId, cancellationToken);
+
+        var deduplicated = activeVisits
+            .GroupBy(v => v.VisitorRequestId)
+            .Select(g => g.OrderByDescending(v => v.CheckInDateTime).First())
+            .ToList();
+
+        return deduplicated
+            .Select(visit => VisitorRequestMapper.MapRequestWithVisitToDto(visit.VisitorRequest, visit, _photoUrlSigner))
+            .ToList();
+    }
+
+    public async Task<List<VisitorRequestResponseDto>> GetSocietyHistoryAsync(
+        int currentUserId,
+        string? statusCode = null,
+        string? visitType = null,
+        int page = 1,
+        int pageSize = 200,
+        CancellationToken cancellationToken = default)
+    {
+        var scope = await VisitorRequestMapper.DeriveMonitoringScopeAsync(_repository, currentUserId, cancellationToken);
+
+        var normalizedStatus = string.IsNullOrWhiteSpace(statusCode)
+            ? null
+            : statusCode.Trim().ToUpperInvariant();
+        var normalizedType = string.IsNullOrWhiteSpace(visitType)
+            ? null
+            : visitType.Trim().ToUpperInvariant();
+
+        var safePage = page < 1 ? 1 : page;
+        var safePageSize = pageSize < 1 ? 200 : Math.Min(pageSize, 500);
+
+        var requests = await _repository.GetSocietyHistoryWithDetailsAsync(
+            scope.IsGlobal ? null : scope.SocietyId,
+            normalizedStatus,
+            normalizedType,
+            safePage,
+            safePageSize,
+            cancellationToken);
+
+        return VisitorRequestMapper.MapListToDto(requests, _photoUrlSigner);
+    }
+
+    public async Task<List<WingDto>> GetSocietyWingsAsync(
+        int currentUserId,
+        CancellationToken cancellationToken = default)
+    {
+        var securityContext = await VisitorRequestMapper.GetSecurityUserContextAsync(_repository, currentUserId, cancellationToken);
+        return await _repository.GetSocietyWingsAsync(securityContext.SocietyId, cancellationToken);
+    }
+
+    public async Task<List<FloorDto>> GetSocietyFloorsAsync(
+        int currentUserId,
+        int wingId,
+        CancellationToken cancellationToken = default)
+    {
+        if (wingId <= 0)
+        {
+            return new List<FloorDto>();
+        }
+
+        var securityContext = await VisitorRequestMapper.GetSecurityUserContextAsync(_repository, currentUserId, cancellationToken);
+
+        if (!await _repository.ActiveWingBelongsToSocietyAsync(securityContext.SocietyId, wingId, cancellationToken))
+        {
+            return new List<FloorDto>();
+        }
+
+        return await _repository.GetSocietyFloorsAsync(securityContext.SocietyId, wingId, cancellationToken);
+    }
+
+    public async Task<List<FlatDto>> GetSocietyFlatsAsync(
+        int currentUserId,
+        int wingId,
+        int floorId,
+        CancellationToken cancellationToken = default)
+    {
+        if (wingId <= 0 || floorId <= 0)
+        {
+            return new List<FlatDto>();
+        }
+
+        var securityContext = await VisitorRequestMapper.GetSecurityUserContextAsync(_repository, currentUserId, cancellationToken);
+        return await _repository.GetSocietyFlatsAsync(securityContext.SocietyId, wingId, floorId, cancellationToken);
+    }
+
+    public async Task<(ResidentLookupResponseDto? Data, string? ErrorMessage)> LookupResidentAsync(
+        int currentUserId,
+        string? wing,
+        int? flatNo,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(wing) || !flatNo.HasValue || flatNo.Value <= 0)
+        {
+            return (null, "Wing and a valid flat number are required.");
+        }
+
+        var securityContext = await VisitorRequestMapper.GetSecurityUserContextAsync(_repository, currentUserId, cancellationToken);
+        var normalizedWing = wing.Trim().ToUpperInvariant();
+        var flatNoString = flatNo.Value.ToString();
+
+        var residentMappings = await _repository.GetActiveApprovedResidentMappingsByUnitAsync(
+            securityContext.SocietyId, normalizedWing, flatNoString, cancellationToken);
+
+        var (resolved, resolutionError) = VisitorRequestMapper.ResolveSingleApprovedMapping(residentMappings);
+        if (resolved?.Resident is null)
+        {
+            return (null, resolutionError ?? $"No approved resident found for Wing {normalizedWing} and Flat {flatNo} in your society.");
+        }
+
+        var flatDisplay = resolved.SocietyWingFlatConfig?.FlatNumber ?? flatNoString;
+
+        return (new ResidentLookupResponseDto
+        {
+            Id = resolved.Resident.Id,
+            Name = resolved.Resident.Name,
+            Wing = resolved.SocietyWingFlatConfig?.Wing?.Name ?? normalizedWing,
+            FlatNo = flatDisplay,
+            SocietyWingFlatConfigId = resolved.SocietyWingFlatConfigId,
+            OwnershipType = resolved.OwnershipType
+        }, null);
+    }
+
+    public async Task<(ResidentLookupResponseDto? Data, string? ErrorMessage)> LookupResidentByFlatConfigAsync(
+        int currentUserId,
+        int wingId,
+        int floorId,
+        int flatId,
+        CancellationToken cancellationToken = default)
+    {
+        if (wingId <= 0 || floorId <= 0 || flatId <= 0)
+        {
+            return (null, "Wing, floor, and flat selections are required.");
+        }
+
+        var securityContext = await VisitorRequestMapper.GetSecurityUserContextAsync(_repository, currentUserId, cancellationToken);
+
+        var config = await _repository.GetActiveFlatConfigByHierarchyAsync(
+            securityContext.SocietyId, wingId, floorId, flatId, cancellationToken);
+
+        if (config is null)
+        {
+            return (null, "No active flat configuration found for this unit in your society.");
+        }
+
+        var residentMappings = await _repository.GetActiveApprovedResidentMappingsForConfigAsync(config.Id, cancellationToken);
+        var flatDisplay = config.FlatNumber ?? config.FlatType?.Type ?? string.Empty;
+
+        if (residentMappings.Count == 0)
+        {
+            return (null, $"No approved resident found for Wing {config.Wing?.Name} Flat {flatDisplay} in your society.");
+        }
+
+        var (resolved, resolutionError) = VisitorRequestMapper.ResolveSingleApprovedMapping(residentMappings);
+        if (resolved?.Resident is null)
+        {
+            return (null, resolutionError ?? "Unable to unambiguously resolve approved resident for this flat.");
+        }
+
+        return (new ResidentLookupResponseDto
+        {
+            Id = resolved.Resident.Id,
+            Name = resolved.Resident.Name,
+            Wing = config.Wing?.Name,
+            FlatNo = flatDisplay,
+            SocietyWingFlatConfigId = config.Id,
+            OwnershipType = resolved.OwnershipType
+        }, null);
+    }
+}

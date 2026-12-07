@@ -1,11 +1,16 @@
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using RentalAPI.Constants;
-using RentalAPI.DTO;
-using RentalAPI.Repository.IRepository;
-using RentalAPI.Services;
-using System.Security.Claims;
+using Microsoft.AspNetCore.RateLimiting;
+using Premisus.Application.Common.Interfaces;
+using Premisus.Application.Common.Models;
+using Premisus.Application.Features.VisitorManagement.DTOs;
+using Premisus.Application.Features.VisitorManagement.Interfaces;
+using Premisus.Domain.Constants;
+using RentalAPI.Contracts.Visitor;
+using System;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace RentalAPI.Controllers;
 
@@ -14,377 +19,304 @@ namespace RentalAPI.Controllers;
 [Authorize]
 public class VisitorController : ControllerBase
 {
-    private readonly IVisitorRepository _visitorRepository;
-    private readonly IVisitorPhotoStorageService _photoStorage;
-    private readonly ILogger<VisitorController> _logger;
+    private readonly IVisitorWorkflowService _workflowService;
+    private readonly IVisitorQueryService _queryService;
+    private readonly IPhotoStorageService _photoStorage;
+    private readonly IPhotoUrlSigner _photoUrlSigner;
+    private readonly ICurrentUser _currentUser;
 
     public VisitorController(
-        IVisitorRepository visitorRepository,
-        IVisitorPhotoStorageService photoStorage,
-        ILogger<VisitorController> logger)
+        IVisitorWorkflowService workflowService,
+        IVisitorQueryService queryService,
+        IPhotoStorageService photoStorage,
+        IPhotoUrlSigner photoUrlSigner,
+        ICurrentUser currentUser)
     {
-        _visitorRepository = visitorRepository;
+        _workflowService = workflowService;
+        _queryService = queryService;
         _photoStorage = photoStorage;
-        _logger = logger;
-    }
-
-    private int GetCurrentUserId()
-    {
-        var claim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        if (int.TryParse(claim, out int userId) && userId > 0)
-        {
-            return userId;
-        }
-        throw new InvalidOperationException("AUTH_CLAIM_MISSING");
+        _photoUrlSigner = photoUrlSigner;
+        _currentUser = currentUser;
     }
 
     [HttpPost("planned")]
     [Authorize(Roles = AppRoles.Resident)]
-    public Task<IActionResult> CreatePlanned([FromBody] CreatePlannedVisitorRequestDto dto)
+    public async Task<IActionResult> CreatePlanned([FromBody] CreatePlannedVisitorRequestDto dto, CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
-        {
-            var userId = GetCurrentUserId();
-            var result = await _visitorRepository.CreatePlannedAsync(userId, dto);
-            return Ok(result);
-        });
+        var userId = _currentUser.GetRequiredUserId();
+        var result = await _workflowService.CreatePlannedAsync(userId, dto, cancellationToken);
+        return Ok(result);
     }
 
     [HttpPost("unplanned")]
     [Authorize(Roles = AppRoles.Security)]
     [RequestSizeLimit(5_242_880)]
-    public Task<IActionResult> CreateUnplanned([FromForm] CreateUnplannedVisitorFormDto form)
+    public async Task<IActionResult> CreateUnplanned([FromForm] CreateUnplannedVisitorFormDto form, CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
+        var userId = _currentUser.GetRequiredUserId();
+        var dto = new CreateUnplannedVisitorRequestDto
         {
-            var userId = GetCurrentUserId();
-            string? photoUrl = null;
+            VisitorName = form.VisitorName,
+            VisitorPhone = form.VisitorPhone,
+            Purpose = form.Purpose,
+            SocietyWingFlatConfigId = form.SocietyWingFlatConfigId
+        };
 
-            if (form.VisitorPhoto != null)
-            {
-                photoUrl = await _photoStorage.SaveAsync(form.VisitorPhoto);
-            }
+        if (form.VisitorPhoto != null)
+        {
+            await using var photoStream = form.VisitorPhoto.OpenReadStream();
+            var contentType = form.VisitorPhoto.Headers != null && !string.IsNullOrWhiteSpace(form.VisitorPhoto.ContentType)
+                ? form.VisitorPhoto.ContentType
+                : "application/octet-stream";
 
-            var dto = new CreateUnplannedVisitorRequestDto
-            {
-                VisitorName = form.VisitorName,
-                VisitorPhone = form.VisitorPhone,
-                Purpose = form.Purpose,
-                SocietyWingFlatConfigId = form.SocietyWingFlatConfigId
-            };
+            var payload = new FileUploadPayload(
+                photoStream,
+                form.VisitorPhoto.FileName,
+                contentType,
+                form.VisitorPhoto.Length);
 
-            var result = await _visitorRepository.CreateUnplannedAsync(userId, dto, photoUrl);
-            return Ok(result);
-        });
+            var resultWithPhoto = await _workflowService.CreateUnplannedAsync(userId, dto, payload, cancellationToken);
+            return Ok(resultWithPhoto);
+        }
+
+        var result = await _workflowService.CreateUnplannedAsync(userId, dto, photo: null, cancellationToken);
+        return Ok(result);
     }
 
     [HttpGet("resident")]
     [Authorize(Roles = AppRoles.Resident)]
-    public Task<IActionResult> GetResidentRequests()
+    public async Task<IActionResult> GetResidentRequests(CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
-        {
-            var userId = GetCurrentUserId();
-            var data = await _visitorRepository.GetResidentRequestsAsync(userId);
-            return Ok(data);
-        });
+        var userId = _currentUser.GetRequiredUserId();
+        var data = await _queryService.GetResidentRequestsAsync(userId, cancellationToken);
+        return Ok(data);
     }
 
     [HttpGet("resident/{residentId:int}")]
     [Authorize(Roles = AppRoles.Resident)]
-    public Task<IActionResult> GetResidentRequestsLegacy(int residentId)
+    public async Task<IActionResult> GetResidentRequestsLegacy(int residentId, CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
-        {
-            var userId = GetCurrentUserId();
-            var data = await _visitorRepository.GetResidentRequestsAsync(userId);
-            return Ok(data);
-        });
+        var userId = _currentUser.GetRequiredUserId();
+        var data = await _queryService.GetResidentRequestsAsync(userId, cancellationToken);
+        return Ok(data);
     }
 
     [HttpPost("{id:int}/approve")]
     [HttpPut("{id:int}/approve")]
     [Authorize(Roles = AppRoles.Resident)]
-    public Task<IActionResult> Approve(int id)
+    public async Task<IActionResult> Approve(int id, CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
+        var userId = _currentUser.GetRequiredUserId();
+        var result = await _workflowService.ApproveUnplannedAsync(userId, id, cancellationToken);
+        if (result is null)
         {
-            var userId = GetCurrentUserId();
-            var result = await _visitorRepository.ApproveUnplannedAsync(userId, id);
-            if (result is null)
-            {
-                return NotFound(new { message = "Visitor request not found." });
-            }
+            return NotFound(new { message = "Visitor request not found." });
+        }
 
-            return Ok(result);
-        });
+        return Ok(result);
     }
 
     [HttpPost("{id:int}/reject")]
     [HttpPut("{id:int}/reject")]
     [Authorize(Roles = AppRoles.Resident)]
-    public Task<IActionResult> Reject(int id)
+    public async Task<IActionResult> Reject(int id, CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
+        var userId = _currentUser.GetRequiredUserId();
+        var result = await _workflowService.RejectUnplannedAsync(userId, id, cancellationToken);
+        if (result is null)
         {
-            var userId = GetCurrentUserId();
-            var result = await _visitorRepository.RejectUnplannedAsync(userId, id);
-            if (result is null)
-            {
-                return NotFound(new { message = "Visitor request not found." });
-            }
+            return NotFound(new { message = "Visitor request not found." });
+        }
 
-            return Ok(result);
-        });
+        return Ok(result);
     }
 
     [HttpPost("{id:int}/cancel")]
     [Authorize(Roles = AppRoles.Resident)]
-    public Task<IActionResult> Cancel(int id)
+    public async Task<IActionResult> Cancel(int id, CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
+        var userId = _currentUser.GetRequiredUserId();
+        var result = await _workflowService.CancelPlannedAsync(userId, id, cancellationToken);
+        if (result is null)
         {
-            var userId = GetCurrentUserId();
-            var result = await _visitorRepository.CancelPlannedAsync(userId, id);
-            if (result is null)
-            {
-                return NotFound(new { message = "Visitor request not found." });
-            }
+            return NotFound(new { message = "Visitor request not found." });
+        }
 
-            return Ok(result);
-        });
+        return Ok(result);
     }
 
     [HttpGet("gate")]
     [Authorize(Roles = AppRoles.Security)]
-    public Task<IActionResult> GetGateRequests()
+    public async Task<IActionResult> GetGateRequests(CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
-        {
-            var userId = GetCurrentUserId();
-            var data = await _visitorRepository.GetGateRequestsAsync(userId);
-            return Ok(data);
-        });
+        var userId = _currentUser.GetRequiredUserId();
+        var data = await _queryService.GetGateRequestsAsync(userId, cancellationToken);
+        return Ok(data);
     }
 
     [HttpGet("gate/{securityId:int}")]
     [Authorize(Roles = AppRoles.Security)]
-    public Task<IActionResult> GetGateRequestsLegacy(int securityId)
+    public async Task<IActionResult> GetGateRequestsLegacy(int securityId, CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
-        {
-            var userId = GetCurrentUserId();
-            var data = await _visitorRepository.GetGateRequestsAsync(userId);
-            return Ok(data);
-        });
+        var userId = _currentUser.GetRequiredUserId();
+        var data = await _queryService.GetGateRequestsAsync(userId, cancellationToken);
+        return Ok(data);
     }
 
     [HttpGet("gate/{securityId:int}/history")]
     [Authorize(Roles = $"{AppRoles.Security},{AppRoles.SocietyAdmin},{AppRoles.SuperAdmin}")]
-    public Task<IActionResult> GetGateRequestHistoryLegacy(int securityId)
+    public async Task<IActionResult> GetGateRequestHistoryLegacy(int securityId, CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
-        {
-            var userId = GetCurrentUserId();
-            var data = await _visitorRepository.GetSocietyHistoryAsync(userId);
-            return Ok(data);
-        });
+        var userId = _currentUser.GetRequiredUserId();
+        var data = await _queryService.GetSocietyHistoryAsync(userId, cancellationToken: cancellationToken);
+        return Ok(data);
     }
 
     [HttpPost("verify-otp")]
     [Authorize(Roles = AppRoles.Security)]
-    public Task<IActionResult> VerifyOtp([FromBody] VerifyOtpDto dto)
+    [EnableRateLimiting("otp-verify")]
+    public async Task<IActionResult> VerifyOtp([FromBody] VerifyOtpDto dto, CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
-        {
-            var userId = GetCurrentUserId();
-            var verified = await _visitorRepository.VerifyOtpAsync(userId, dto);
-            return Ok(new { success = verified, message = "OTP verified successfully." });
-        });
+        var userId = _currentUser.GetRequiredUserId();
+        var verified = await _workflowService.VerifyOtpAsync(userId, dto, cancellationToken);
+        return Ok(new { success = verified, message = "OTP verified successfully." });
     }
 
     [HttpPost("{id:int}/check-in")]
     [Authorize(Roles = AppRoles.Security)]
-    public Task<IActionResult> CheckIn(int id, [FromBody] CheckInDto? dto)
+    public async Task<IActionResult> CheckIn(int id, [FromBody] CheckInDto? dto, CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
-        {
-            var userId = GetCurrentUserId();
-            var checkInDto = dto ?? new CheckInDto { VisitorRequestId = id };
-            checkInDto.VisitorRequestId = id;
+        var userId = _currentUser.GetRequiredUserId();
+        var checkInDto = dto ?? new CheckInDto { VisitorRequestId = id };
+        checkInDto.VisitorRequestId = id;
 
-            var result = await _visitorRepository.CheckInAsync(userId, checkInDto);
-            return Ok(result);
-        });
+        var result = await _workflowService.CheckInAsync(userId, checkInDto, cancellationToken);
+        return Ok(result);
     }
 
     [HttpPost("{id:int}/check-out")]
     [Authorize(Roles = AppRoles.Security)]
-    public Task<IActionResult> CheckOut(int id, [FromBody] CheckOutDto? dto)
+    public async Task<IActionResult> CheckOut(int id, [FromBody] CheckOutDto? dto, CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
-        {
-            var userId = GetCurrentUserId();
-            var checkOutDto = dto ?? new CheckOutDto { VisitorRequestId = id };
-            checkOutDto.VisitorRequestId = id;
+        var userId = _currentUser.GetRequiredUserId();
+        var checkOutDto = dto ?? new CheckOutDto { VisitorRequestId = id };
+        checkOutDto.VisitorRequestId = id;
 
-            var result = await _visitorRepository.CheckOutAsync(userId, checkOutDto);
-            return Ok(result);
-        });
+        var result = await _workflowService.CheckOutAsync(userId, checkOutDto, cancellationToken);
+        return Ok(result);
     }
 
     [HttpGet("inside")]
     [Authorize(Roles = $"{AppRoles.Security},{AppRoles.SocietyAdmin},{AppRoles.SuperAdmin}")]
-    public Task<IActionResult> GetCurrentlyInside()
+    public async Task<IActionResult> GetCurrentlyInside(CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
-        {
-            var userId = GetCurrentUserId();
-            var data = await _visitorRepository.GetCurrentlyInsideAsync(userId);
-            return Ok(data);
-        });
+        var userId = _currentUser.GetRequiredUserId();
+        var data = await _queryService.GetCurrentlyInsideAsync(userId, cancellationToken);
+        return Ok(data);
     }
 
     [HttpGet("society/history")]
     [Authorize(Roles = $"{AppRoles.Security},{AppRoles.SocietyAdmin},{AppRoles.SuperAdmin}")]
-    public Task<IActionResult> GetSocietyHistory(
+    public async Task<IActionResult> GetSocietyHistory(
         [FromQuery] string? status = null,
         [FromQuery] string? visitType = null,
         [FromQuery] int page = 1,
-        [FromQuery] int pageSize = 200)
+        [FromQuery] int pageSize = 200,
+        CancellationToken cancellationToken = default)
     {
-        return ExecuteAsync(async () =>
-        {
-            var userId = GetCurrentUserId();
-            var data = await _visitorRepository.GetSocietyHistoryAsync(userId, status, visitType, page, pageSize);
-            return Ok(data);
-        });
+        var userId = _currentUser.GetRequiredUserId();
+        var data = await _queryService.GetSocietyHistoryAsync(userId, status, visitType, page, pageSize, cancellationToken);
+        return Ok(data);
     }
 
     [HttpGet("wings")]
     [Authorize(Roles = AppRoles.Security)]
-    public Task<IActionResult> GetWings()
+    public async Task<IActionResult> GetWings(CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
-        {
-            var currentUserId = GetCurrentUserId();
-            var wings = await _visitorRepository.GetSocietyWingsAsync(currentUserId);
-            return Ok(wings);
-        });
+        var currentUserId = _currentUser.GetRequiredUserId();
+        var wings = await _queryService.GetSocietyWingsAsync(currentUserId, cancellationToken);
+        return Ok(wings);
     }
 
     [HttpGet("floors")]
     [Authorize(Roles = AppRoles.Security)]
-    public Task<IActionResult> GetFloors([FromQuery] int wingId)
+    public async Task<IActionResult> GetFloors([FromQuery] int wingId, CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
-        {
-            var currentUserId = GetCurrentUserId();
-            var floors = await _visitorRepository.GetSocietyFloorsAsync(currentUserId, wingId);
-            return Ok(floors);
-        });
+        var currentUserId = _currentUser.GetRequiredUserId();
+        var floors = await _queryService.GetSocietyFloorsAsync(currentUserId, wingId, cancellationToken);
+        return Ok(floors);
     }
 
     [HttpGet("flats")]
     [Authorize(Roles = AppRoles.Security)]
-    public Task<IActionResult> GetFlats([FromQuery] int wingId, [FromQuery] int floorId)
+    public async Task<IActionResult> GetFlats([FromQuery] int wingId, [FromQuery] int floorId, CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
-        {
-            var currentUserId = GetCurrentUserId();
-            var flats = await _visitorRepository.GetSocietyFlatsAsync(currentUserId, wingId, floorId);
-            return Ok(flats);
-        });
+        var currentUserId = _currentUser.GetRequiredUserId();
+        var flats = await _queryService.GetSocietyFlatsAsync(currentUserId, wingId, floorId, cancellationToken);
+        return Ok(flats);
     }
 
     [HttpGet("lookup")]
     [Authorize(Roles = AppRoles.Security)]
-    public Task<IActionResult> LookupResident(
+    public async Task<IActionResult> LookupResident(
         [FromQuery] int? wingId,
         [FromQuery] int? floorId,
         [FromQuery] int? flatId,
         [FromQuery] string? wing,
-        [FromQuery] int? flatNo)
+        [FromQuery] int? flatNo,
+        CancellationToken cancellationToken)
     {
-        return ExecuteAsync(async () =>
+        var currentUserId = _currentUser.GetRequiredUserId();
+
+        if (wingId.HasValue && floorId.HasValue && flatId.HasValue)
         {
-            var currentUserId = GetCurrentUserId();
-
-            if (wingId.HasValue && floorId.HasValue && flatId.HasValue)
+            var (idData, idError) = await _queryService.LookupResidentByFlatConfigAsync(
+                currentUserId, wingId.Value, floorId.Value, flatId.Value, cancellationToken);
+            if (idData is null)
             {
-                var (idData, idError) = await _visitorRepository.LookupResidentByFlatConfigAsync(currentUserId, wingId.Value, floorId.Value, flatId.Value);
-                if (idData is null)
+                if (idError != null && idError.Contains("Multiple", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (idError != null && idError.Contains("Multiple", StringComparison.OrdinalIgnoreCase))
-                    {
-                        return Conflict(new { message = idError });
-                    }
-                    return NotFound(new { message = idError ?? "No approved resident found for this unit." });
+                    return Conflict(new { message = idError });
                 }
-                return Ok(idData);
+                return NotFound(new { message = idError ?? "No approved resident found for this unit." });
             }
+            return Ok(idData);
+        }
 
-            var (data, errorMessage) = await _visitorRepository.LookupResidentAsync(currentUserId, wing, flatNo);
-            if (data is null)
+        var (data, errorMessage) = await _queryService.LookupResidentAsync(currentUserId, wing, flatNo, cancellationToken);
+        if (data is null)
+        {
+            if (errorMessage != null && errorMessage.Contains("Multiple", StringComparison.OrdinalIgnoreCase))
             {
-                if (errorMessage != null && errorMessage.Contains("Multiple", StringComparison.OrdinalIgnoreCase))
-                {
-                    return Conflict(new { message = errorMessage });
-                }
-                return NotFound(new { message = errorMessage ?? "No approved resident found for this unit." });
+                return Conflict(new { message = errorMessage });
             }
+            return NotFound(new { message = errorMessage ?? "No approved resident found for this unit." });
+        }
 
-            return Ok(data);
-        });
+        return Ok(data);
     }
 
-    private async Task<IActionResult> ExecuteAsync(Func<Task<IActionResult>> action)
+    [HttpGet("photos/{fileName}")]
+    [AllowAnonymous]
+    public IActionResult GetVisitorPhoto(string fileName, [FromQuery] long? exp, [FromQuery] string? sig)
     {
-        try
-        {
-            return await action();
-        }
-        catch (InvalidOperationException ex) when (ex.Message == "AUTH_CLAIM_MISSING")
-        {
-            return Unauthorized(new { message = "User identity claim missing or invalid." });
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
-        }
-        catch (KeyNotFoundException ex)
-        {
-            return NotFound(new { message = ex.Message });
-        }
-        catch (InvalidOperationException ex)
-        {
-            if (ex.Message.Contains("Multiple", StringComparison.OrdinalIgnoreCase) ||
-                ex.Message.Contains("already checked in", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(new { message = ex.Message });
-            }
+        var isAuthenticated = User?.Identity?.IsAuthenticated == true;
+        var hasValidSignature = exp.HasValue &&
+                                !string.IsNullOrWhiteSpace(sig) &&
+                                _photoUrlSigner.ValidateSignedRequest(fileName, exp.Value, sig);
 
-            return BadRequest(new { message = ex.Message });
-        }
-        catch (ArgumentException ex)
+        if (!isAuthenticated && !hasValidSignature)
         {
-            return BadRequest(new { message = ex.Message });
+            return Unauthorized(new { message = "Authentication or valid signed token is required to access visitor photos." });
         }
-        catch (DbUpdateException ex)
+
+        var fileResult = _photoStorage.OpenRead(fileName);
+        if (fileResult is null)
         {
-            _logger.LogError(ex, "Database update error in VisitorController.");
-            return StatusCode(StatusCodes.Status500InternalServerError, new
-            {
-                message = "A database constraint prevented completing this visitor operation. Verify database schema compatibility."
-            });
+            return NotFound(new { message = "Visitor photo not found." });
         }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Unhandled error in VisitorController.");
-            return StatusCode(StatusCodes.Status500InternalServerError, new
-            {
-                message = "An unexpected error occurred while processing the visitor request."
-            });
-        }
+
+        Response.Headers["Cache-Control"] = "private, max-age=300";
+        return File(fileResult.Value.Stream, fileResult.Value.ContentType);
     }
 }

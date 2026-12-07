@@ -1,0 +1,378 @@
+using Premisus.Application.Common.Interfaces;
+using Premisus.Application.Features.NotificationManagement.Interfaces;
+using Premisus.Application.Features.ResidentManagement.DTOs;
+using Premisus.Application.Features.ResidentManagement.Interfaces;
+using Premisus.Domain.Constants;
+using Premisus.Domain.Entities;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Premisus.Application.Features.ResidentManagement.Services;
+
+/// <summary>
+/// Application orchestration service for resident onboarding, scoped queries, profile updates, and deletions.
+/// </summary>
+public sealed class ResidentService : IResidentService
+{
+    private readonly IResidentRepository _repository;
+    private readonly IUnitOfWork _unitOfWork;
+    private readonly IPasswordHasherService _passwordHasher;
+    private readonly INotificationService _notificationService;
+
+    public ResidentService(
+        IResidentRepository repository,
+        IUnitOfWork unitOfWork,
+        IPasswordHasherService passwordHasher,
+        INotificationService notificationService)
+    {
+        _repository = repository;
+        _unitOfWork = unitOfWork;
+        _passwordHasher = passwordHasher;
+        _notificationService = notificationService;
+    }
+
+    public async Task<ResidentResponseDto> SelfRegisterAsync(
+        SelfRegisterResidentDto dto,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+
+        var normalizedOwnership = NormalizeOwnershipType(dto.OwnershipType);
+        bool isPrimary = normalizedOwnership == "Owner";
+        var email = dto.Email.Trim();
+
+        if (await _repository.EmailExistsAsync(email, cancellationToken))
+        {
+            throw new InvalidOperationException("Email already exists. Please try with another email.");
+        }
+
+        var config = await _repository.GetActiveFlatConfigSummaryAsync(dto.SocietyWingFlatConfigId, cancellationToken);
+        if (config is null || config.FlatId <= 0 || config.FloorId <= 0 || config.WingId <= 0 || config.SocietyId <= 0)
+        {
+            throw new InvalidOperationException("Selected flat configuration is invalid, inactive, or has incomplete relationships.");
+        }
+
+        var residentRoleId = await _repository.GetRoleIdByCodeAsync(AppRoles.Resident, cancellationToken)
+            ?? throw new InvalidOperationException("RESIDENT role not found in system.");
+
+        var passwordHash = _passwordHasher.HashPassword(dto.Password);
+
+        var resident = await _unitOfWork.ExecuteInTransactionAsync(async innerCt =>
+        {
+            if (normalizedOwnership == "Owner" &&
+                await _repository.HasActiveNonRejectedOwnerForFlatAsync(config.Id, innerCt))
+            {
+                throw new InvalidOperationException("An active owner is already registered for this flat.");
+            }
+
+            var sysUser = new SysmUser
+            {
+                UserName = email,
+                Email = email,
+                Password = passwordHash,
+                RoleId = residentRoleId,
+                IsActive = true,
+                CreatedDate = DateTime.UtcNow
+            };
+
+            await _repository.AddUserAsync(sysUser, innerCt);
+            await _unitOfWork.SaveChangesAsync(innerCt);
+
+            var createdResident = new Resident
+            {
+                UserId = sysUser.Id,
+                Name = dto.Name.Trim(),
+                Status = "Pending",
+                ApprovedBy = null,
+                CreatedDate = DateTime.UtcNow
+            };
+
+            await _repository.AddResidentAsync(createdResident, innerCt);
+            await _unitOfWork.SaveChangesAsync(innerCt);
+
+            var mapping = new ResidentFlatMapping
+            {
+                ResidentId = createdResident.Id,
+                SocietyWingFlatConfigId = config.Id,
+                OwnershipType = normalizedOwnership,
+                IsPrimary = isPrimary,
+                StartDate = DateTime.UtcNow,
+                EndDate = null,
+                IsActive = true
+            };
+
+            await _repository.AddResidentFlatMappingAsync(mapping, innerCt);
+            await _unitOfWork.SaveChangesAsync(innerCt);
+
+            return createdResident;
+        }, cancellationToken);
+
+        await _notificationService.CreateResidentRegistrationNotification(resident);
+
+        return MapSummaryDto(resident);
+    }
+
+    public async Task<ResidentResponseDto> RegisterAsync(
+        CreateResidentDto dto,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+
+        var email = dto.Email.Trim();
+
+        if (await _repository.EmailExistsAsync(email, cancellationToken))
+        {
+            throw new InvalidOperationException("Email already exists.");
+        }
+
+        var residentRoleId = await _repository.GetRoleIdByCodeAsync(AppRoles.Resident, cancellationToken)
+            ?? throw new InvalidOperationException("RESIDENT role not found.");
+
+        var passwordHash = _passwordHasher.HashPassword(dto.Password);
+
+        var resident = await _unitOfWork.ExecuteInTransactionAsync(async innerCt =>
+        {
+            var sysUser = new SysmUser
+            {
+                UserName = email,
+                Email = email,
+                Password = passwordHash,
+                RoleId = residentRoleId,
+                IsActive = true,
+                CreatedDate = DateTime.UtcNow
+            };
+
+            await _repository.AddUserAsync(sysUser, innerCt);
+            await _unitOfWork.SaveChangesAsync(innerCt);
+
+            var createdResident = new Resident
+            {
+                UserId = sysUser.Id,
+                Name = dto.Name.Trim(),
+                Status = "Pending",
+                CreatedDate = DateTime.UtcNow
+            };
+
+            await _repository.AddResidentAsync(createdResident, innerCt);
+            await _unitOfWork.SaveChangesAsync(innerCt);
+
+            return createdResident;
+        }, cancellationToken);
+
+        await _notificationService.CreateResidentRegistrationNotification(resident);
+
+        return MapSummaryDto(resident);
+    }
+
+    public async Task<ResidentResponseDto> RegisterResidentByAdminAsync(
+        int adminUserId,
+        CreateResidentUserDto dto,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+
+        var adminSocietyId = await _repository.ResolveSocietyAdminSocietyIdAsync(adminUserId, cancellationToken);
+        if (!adminSocietyId.HasValue)
+        {
+            throw new InvalidOperationException("Only an active SocietyAdmin can register residents.");
+        }
+
+        var config = await _repository.GetActiveFlatConfigSummaryAsync(dto.SocietyWingFlatConfigId, cancellationToken);
+        if (config is null)
+        {
+            throw new InvalidOperationException("Selected flat configuration is invalid or inactive.");
+        }
+
+        if (config.SocietyId != adminSocietyId.Value)
+        {
+            throw new InvalidOperationException("You can only register residents in your assigned society.");
+        }
+
+        var email = dto.Email.Trim();
+
+        if (await _repository.EmailExistsAsync(email, cancellationToken))
+        {
+            throw new InvalidOperationException("Email already exists.");
+        }
+
+        var residentRoleId = await _repository.GetRoleIdByCodeAsync(AppRoles.Resident, cancellationToken)
+            ?? throw new InvalidOperationException("RESIDENT role not found.");
+
+        var passwordHash = _passwordHasher.HashPassword(dto.Password);
+        var ownershipType = string.IsNullOrWhiteSpace(dto.OwnershipType) ? "Owner" : dto.OwnershipType.Trim();
+
+        var resident = await _unitOfWork.ExecuteInTransactionAsync(async innerCt =>
+        {
+            var sysUser = new SysmUser
+            {
+                UserName = email,
+                Email = email,
+                Password = passwordHash,
+                RoleId = residentRoleId,
+                IsActive = true,
+                CreatedDate = DateTime.UtcNow
+            };
+
+            await _repository.AddUserAsync(sysUser, innerCt);
+            await _unitOfWork.SaveChangesAsync(innerCt);
+
+            var createdResident = new Resident
+            {
+                UserId = sysUser.Id,
+                Name = dto.Name.Trim(),
+                Address = dto.Address?.Trim(),
+                Parking = dto.Parking,
+                NoofParking = dto.NoOfParking,
+                Status = "Approved",
+                ApprovedBy = adminUserId,
+                CreatedDate = DateTime.UtcNow
+            };
+
+            await _repository.AddResidentAsync(createdResident, innerCt);
+            await _unitOfWork.SaveChangesAsync(innerCt);
+
+            var mapping = new ResidentFlatMapping
+            {
+                ResidentId = createdResident.Id,
+                SocietyWingFlatConfigId = config.Id,
+                OwnershipType = ownershipType,
+                IsPrimary = true,
+                StartDate = DateTime.UtcNow,
+                IsActive = true
+            };
+
+            await _repository.AddResidentFlatMappingAsync(mapping, innerCt);
+            await _unitOfWork.SaveChangesAsync(innerCt);
+
+            return createdResident;
+        }, cancellationToken);
+
+        return MapSummaryDto(resident);
+    }
+
+    public Task<List<ResidentResponseDto>> GetAllScopedAsync(
+        int? societyId,
+        int? onlyResidentUserId = null,
+        CancellationToken cancellationToken = default) =>
+        _repository.GetAllScopedAsync(societyId, onlyResidentUserId);
+
+    public Task<ResidentResponseDto?> GetByIdScopedAsync(
+        int id,
+        int? societyId,
+        int? onlyResidentUserId = null,
+        CancellationToken cancellationToken = default) =>
+        _repository.GetByIdScopedAsync(id, societyId, onlyResidentUserId);
+
+    public async Task<ResidentResponseDto?> UpdateScopedAsync(
+        int id,
+        UpdateResidentDto dto,
+        int? societyId,
+        int? onlyResidentUserId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(dto);
+
+        var existing = await _repository.GetResidentForUpdateScopedAsync(id, societyId, onlyResidentUserId, cancellationToken);
+        if (existing is null)
+        {
+            return null;
+        }
+
+        existing.Name = dto.Name.Trim();
+        existing.Address = dto.Address?.Trim();
+        existing.Parking = dto.Parking;
+        existing.NoofParking = dto.NoofParking;
+        existing.UpdatedDate = DateTime.UtcNow;
+
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        var primaryMapping = existing.FlatMappings.FirstOrDefault(m => m.IsActive && m.IsPrimary)
+                             ?? existing.FlatMappings.FirstOrDefault(m => m.IsActive);
+
+        return new ResidentResponseDto
+        {
+            Id = existing.Id,
+            UserId = existing.UserId,
+            Name = existing.Name,
+            Address = existing.Address,
+            Parking = existing.Parking,
+            NoofParking = existing.NoofParking,
+            Status = existing.Status,
+            ApprovedBy = existing.ApprovedBy,
+            CreatedDate = existing.CreatedDate,
+            UpdatedDate = existing.UpdatedDate,
+            UserName = existing.User?.UserName,
+            Email = existing.User?.Email,
+            SocietyId = primaryMapping?.SocietyWingFlatConfig?.SocietyId
+        };
+    }
+
+    public async Task<bool> DeleteScopedAsync(
+        int id,
+        int? societyId,
+        CancellationToken cancellationToken = default)
+    {
+        var resident = await _repository.GetResidentForDeleteScopedAsync(id, societyId, cancellationToken);
+        if (resident is null ||
+            string.Equals(resident.Status, "Inactive", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        await _unitOfWork.ExecuteInTransactionAsync(async innerCt =>
+        {
+            var utcNow = DateTime.UtcNow;
+
+            resident.Status = "Inactive";
+            resident.UpdatedDate = utcNow;
+
+            foreach (var mapping in resident.FlatMappings.Where(m => m.IsActive))
+            {
+                mapping.IsActive = false;
+                mapping.EndDate = utcNow;
+            }
+
+            if (resident.User is not null)
+            {
+                resident.User.IsActive = false;
+                resident.User.UpdatedDate = utcNow;
+            }
+
+            await _unitOfWork.SaveChangesAsync(innerCt);
+        }, cancellationToken);
+
+        return true;
+    }
+
+    private static string NormalizeOwnershipType(string? ownershipType)
+    {
+        var raw = ownershipType?.Trim() ?? string.Empty;
+        if (raw.Equals("Owner", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Owner";
+        }
+
+        if (raw.Equals("Tenant", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Tenant";
+        }
+
+        throw new ArgumentException("Invalid ownership type. Allowed values: Owner, Tenant.");
+    }
+
+    private static ResidentResponseDto MapSummaryDto(Resident resident) => new()
+    {
+        Id = resident.Id,
+        UserId = resident.UserId,
+        Name = resident.Name,
+        Address = resident.Address,
+        Parking = resident.Parking,
+        NoofParking = resident.NoofParking,
+        Status = resident.Status,
+        ApprovedBy = resident.ApprovedBy,
+        CreatedDate = resident.CreatedDate
+    };
+}
