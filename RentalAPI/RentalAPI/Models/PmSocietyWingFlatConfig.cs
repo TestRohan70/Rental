@@ -28,11 +28,13 @@ public class PmSocietyWingFlatConfig
 
     public bool IsActive { get; set; } = true;
 
-    public virtual SocietyMaster Society { get; set; } = null!;
+    public virtual PmAccount Society { get; set; } = null!;
 
     public virtual WingMaster Wing { get; set; } = null!;
 
     public virtual FloorMaster Floor { get; set; } = null!;
 
     public virtual FlatCategoryMaster FlatType { get; set; } = null!;
+
+    public virtual PmFlatConfig? Flat { get; set; }
 }

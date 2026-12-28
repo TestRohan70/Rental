@@ -33,8 +33,6 @@ public partial class AppDbContext : DbContext
 
     public virtual DbSet<VisitorVisit> VisitorVisits { get; set; }
 
-    public virtual DbSet<PmAccount> PmAccount { get; set; }
-
     public virtual DbSet<WingMaster> WingMasters { get; set; }
 
     public virtual DbSet<FloorMaster> FloorMasters { get; set; }
@@ -61,6 +59,10 @@ public partial class AppDbContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        var dateTimeColumnType = Database.IsNpgsql()
+            ? "timestamp without time zone"
+            : "datetime";
+
         modelBuilder.Entity<Role>(entity =>
         {
             entity.ToTable("Role");
@@ -111,6 +113,12 @@ public partial class AppDbContext : DbContext
             entity.HasIndex(e => new { e.SocietyID, e.UserID })
                 .IsUnique();
 
+            entity.HasOne(e => e.Society)
+                .WithMany()
+                .HasForeignKey(e => e.SocietyID)
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName("FK_SocietySecurityMapping_PmAccounts_SocietyID");
+
             entity.HasOne(e => e.User)
                 .WithMany()
                 .HasForeignKey(e => e.UserID)
@@ -139,10 +147,10 @@ public partial class AppDbContext : DbContext
             entity.ToTable("Resident");
             entity.HasKey(e => e.Id);
             entity.Property(e => e.Address).HasMaxLength(500);
-            entity.Property(e => e.CreatedDate).HasColumnType("datetime");
+            entity.Property(e => e.CreatedDate).HasColumnType(dateTimeColumnType);
             entity.Property(e => e.Name).HasMaxLength(200);
             entity.Property(e => e.Status).HasMaxLength(20).HasDefaultValue("Pending");
-            entity.Property(e => e.UpdatedDate).HasColumnType("datetime");
+            entity.Property(e => e.UpdatedDate).HasColumnType(dateTimeColumnType);
 
             entity.HasOne(d => d.User)
                 .WithOne(p => p.Resident)
@@ -205,7 +213,7 @@ public partial class AppDbContext : DbContext
         {
             entity.ToTable("Notifications");
             entity.HasKey(e => e.Id);
-            entity.Property(e => e.CreatedDate).HasColumnType("datetime");
+            entity.Property(e => e.CreatedDate).HasColumnType(dateTimeColumnType);
             entity.Property(e => e.Title).HasMaxLength(200);
 
             entity.HasOne(d => d.Resident)
@@ -253,15 +261,15 @@ public partial class AppDbContext : DbContext
             entity.Property(e => e.VisitorPhone).HasMaxLength(20);
             entity.Property(e => e.Purpose).HasMaxLength(500);
             entity.Property(e => e.Wing).HasMaxLength(50);
-            entity.Property(e => e.CreatedDate).HasColumnType("datetime");
-            entity.Property(e => e.RespondedDate).HasColumnType("datetime");
-            entity.Property(e => e.AcknowledgedDate).HasColumnType("datetime");
+            entity.Property(e => e.CreatedDate).HasColumnType(dateTimeColumnType);
+            entity.Property(e => e.RespondedDate).HasColumnType(dateTimeColumnType);
+            entity.Property(e => e.AcknowledgedDate).HasColumnType(dateTimeColumnType);
             entity.Property(e => e.VisitorPhotoUrl).HasMaxLength(500);
             entity.Property(e => e.VisitType).HasMaxLength(50);
-            entity.Property(e => e.ExpectedArrivalDateTime).HasColumnType("datetime");
+            entity.Property(e => e.ExpectedArrivalDateTime).HasColumnType(dateTimeColumnType);
             entity.Property(e => e.OTPHash).HasMaxLength(500);
-            entity.Property(e => e.OTPExpiresAt).HasColumnType("datetime");
-            entity.Property(e => e.OTPVerifiedAt).HasColumnType("datetime");
+            entity.Property(e => e.OTPExpiresAt).HasColumnType(dateTimeColumnType);
+            entity.Property(e => e.OTPVerifiedAt).HasColumnType(dateTimeColumnType);
 
             entity.HasOne(d => d.Resident)
                 .WithMany()
@@ -307,10 +315,10 @@ public partial class AppDbContext : DbContext
         {
             entity.ToTable("VisitorVisit");
             entity.HasKey(e => e.Id);
-            entity.Property(e => e.CheckInDateTime).HasColumnType("datetime");
-            entity.Property(e => e.CheckOutDateTime).HasColumnType("datetime");
+            entity.Property(e => e.CheckInDateTime).HasColumnType(dateTimeColumnType);
+            entity.Property(e => e.CheckOutDateTime).HasColumnType(dateTimeColumnType);
             entity.Property(e => e.Gate).HasMaxLength(100);
-            entity.Property(e => e.CreatedDate).HasColumnType("datetime");
+            entity.Property(e => e.CreatedDate).HasColumnType(dateTimeColumnType);
 
             entity.HasOne(d => d.VisitorRequest)
                 .WithMany(p => p.VisitorVisits)
@@ -448,6 +456,12 @@ public partial class AppDbContext : DbContext
                 .WithMany()
                 .HasForeignKey(d => d.FlatTypeId)
                 .HasConstraintName("FK_SocietyWingFlatConfig_FlatType");
+
+            entity.HasOne(d => d.Flat)
+                .WithMany()
+                .HasForeignKey(d => d.FlatID)
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName("FK_pmSocietyWingFlatConfig_pmFlatConfig");
         });
 
 
@@ -456,6 +470,7 @@ public partial class AppDbContext : DbContext
             entity.ToTable("PmAccount");
 
             entity.HasKey(x => x.ID);
+            entity.Property(x => x.ID).ValueGeneratedOnAdd();
         });
 
         OnModelCreatingPartial(modelBuilder);

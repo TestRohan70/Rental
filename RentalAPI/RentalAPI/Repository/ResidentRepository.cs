@@ -168,11 +168,8 @@ namespace RentalAPI.Repository
             //    .FirstOrDefaultAsync(c => c.Id == dto.SocietyWingFlatConfigId && c.IsActive);
 
             var config = await _context.PmSocietyWingFlatConfigs.FirstOrDefaultAsync(c => c.Id == dto.SocietyWingFlatConfigId && c.IsActive);
-         
 
-            var flatId = config.FlatID;
-
-            if (config == null || config.FlatID == null || config.FloorId == null || config.WingId == null || config.SocietyId == null)
+            if (config == null || config.FlatID <= 0 || config.FloorId <= 0 || config.WingId <= 0 || config.SocietyId <= 0)
             {
                 throw new InvalidOperationException("Selected flat configuration is invalid, inactive, or has incomplete relationships.");
             }
@@ -255,10 +252,22 @@ namespace RentalAPI.Repository
 
         public async Task<Resident> RegisterResidentByAdmin(int adminUserId, CreateResidentUserDto dto)
         {
-            var adminMapping = await _context.SocietyUserMappings
-                .FirstOrDefaultAsync(m => m.UserId == adminUserId && m.IsActive);
+            var adminUser = await _context.SysmUsers
+                .Include(u => u.RoleNavigation)
+                .FirstOrDefaultAsync(u => u.Id == adminUserId && u.IsActive);
 
-            if (adminMapping == null)
+            int? adminSocietyId = null;
+            if (adminUser != null)
+            {
+                var adminAccount = await _context.PmAdminAccounts
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(a => a.IsActive &&
+                        ((adminUser.AdminID.HasValue && a.ID == adminUser.AdminID.Value) ||
+                         (adminUser.Email != null && a.Email.ToLower() == adminUser.Email.ToLower())));
+                adminSocietyId = adminAccount?.SocietyID;
+            }
+
+            if (!adminSocietyId.HasValue)
             {
                 throw new InvalidOperationException("Only an active SocietyAdmin can register residents.");
             }
@@ -271,7 +280,7 @@ namespace RentalAPI.Repository
                 throw new InvalidOperationException("Selected flat configuration is invalid or inactive.");
             }
 
-            if (config.SocietyId != adminMapping.SocietyId)
+            if (config.SocietyId != adminSocietyId.Value)
             {
                 throw new InvalidOperationException("You can only register residents in your assigned society.");
             }

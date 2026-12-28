@@ -46,7 +46,7 @@ public class NotificationController : ControllerBase
                 n.Title,
                 n.Message,
                 n.IsRead,
-                n.CreatedDate
+                CreatedDate = DateTime.SpecifyKind(n.CreatedDate, DateTimeKind.Utc)
             })
             .ToListAsync();
 

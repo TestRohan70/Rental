@@ -111,7 +111,7 @@ public class SocietyConfigurationRepository : ISocietyConfigurationRepository
 
     public async Task DeleteSocietyAsync(int societyId, CancellationToken cancellationToken = default)
     {
-        var society = await _context.PmAccount.FirstOrDefaultAsync(x => x.ID == societyId, cancellationToken)
+        var society = await _context.PmAccounts.FirstOrDefaultAsync(x => x.ID == societyId, cancellationToken)
             ?? throw new InvalidOperationException("Society not found.");
 
         var hasActiveConfig = await _context.PmSocietyWingFlatConfigs
@@ -130,7 +130,7 @@ public class SocietyConfigurationRepository : ISocietyConfigurationRepository
             throw new InvalidOperationException("Society cannot be deleted because residents are linked to it.");
         }
 
-        _context.PmAccount.Remove(society);
+        _context.PmAccounts.Remove(society);
         await _context.SaveChangesAsync(cancellationToken);
     }
 
@@ -680,7 +680,7 @@ public class SocietyConfigurationRepository : ISocietyConfigurationRepository
 
     private async Task EnsureSocietyExistsAsync(int societyId, CancellationToken cancellationToken)
     {
-        var exists = await _context.PmAccount.AnyAsync(x => x.ID == societyId, cancellationToken);
+        var exists = await _context.PmAccounts.AnyAsync(x => x.ID == societyId, cancellationToken);
         if (!exists)
         {
             throw new InvalidOperationException("Society not found.");
@@ -780,7 +780,7 @@ public class SocietyConfigurationRepository : ISocietyConfigurationRepository
 
     private async Task<string> GenerateSocietyCodeAsync(CancellationToken cancellationToken)
     {
-        var next = (await _context.PmAccount.MaxAsync(x => (int?)x.ID, cancellationToken) ?? 0) + 1;
+        var next = (await _context.PmAccounts.MaxAsync(x => (int?)x.ID, cancellationToken) ?? 0) + 1;
         return $"SOC{next:D3}";
     }
 

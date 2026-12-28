@@ -59,7 +59,7 @@ public partial class VisitorRequest
 
     [JsonIgnore]
     [ForeignKey("SocietyId")]
-    public virtual SocietyMaster? Society { get; set; }
+    public virtual PmAccount? Society { get; set; }
 
     [JsonIgnore]
     [ForeignKey("SocietyWingFlatConfigId")]
