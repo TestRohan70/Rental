@@ -35,6 +35,12 @@ public class VisitorRepository : IVisitorRepository
             throw new InvalidOperationException("Visitor name is required.");
         }
 
+        var trimmedPhone = string.IsNullOrWhiteSpace(dto.VisitorPhone) ? null : dto.VisitorPhone.Trim();
+        if (trimmedPhone != null && trimmedPhone.Length > 20)
+        {
+            throw new InvalidOperationException("Visitor phone number must be 20 characters or fewer.");
+        }
+
         var resident = await GetResidentBySysmUserIdAsync(currentUserId);
         if (resident == null)
         {
@@ -98,7 +104,7 @@ public class VisitorRepository : IVisitorRepository
         var request = new VisitorRequest
         {
             VisitorName = dto.VisitorName.Trim(),
-            VisitorPhone = string.IsNullOrWhiteSpace(dto.VisitorPhone) ? null : dto.VisitorPhone.Trim(),
+            VisitorPhone = trimmedPhone,
             Purpose = string.IsNullOrWhiteSpace(dto.Purpose) ? null : dto.Purpose.Trim(),
             Wing = wingName,
             FlatNo = flatNo,
@@ -139,6 +145,12 @@ public class VisitorRepository : IVisitorRepository
         if (string.IsNullOrWhiteSpace(dto.VisitorName))
         {
             throw new InvalidOperationException("Visitor name is required.");
+        }
+
+        var trimmedPhone = string.IsNullOrWhiteSpace(dto.VisitorPhone) ? null : dto.VisitorPhone.Trim();
+        if (trimmedPhone != null && trimmedPhone.Length > 20)
+        {
+            throw new InvalidOperationException("Visitor phone number must be 20 characters or fewer.");
         }
 
         var (securityUser, societyId) = await GetSecurityUserAndSocietyIdAsync(currentUserId);
@@ -185,7 +197,7 @@ public class VisitorRepository : IVisitorRepository
         var request = new VisitorRequest
         {
             VisitorName = dto.VisitorName.Trim(),
-            VisitorPhone = string.IsNullOrWhiteSpace(dto.VisitorPhone) ? null : dto.VisitorPhone.Trim(),
+            VisitorPhone = trimmedPhone,
             Purpose = string.IsNullOrWhiteSpace(dto.Purpose) ? null : dto.Purpose.Trim(),
             Wing = wingName,
             FlatNo = flatNo,
@@ -677,7 +689,7 @@ public class VisitorRepository : IVisitorRepository
             .Select(f => new FloorDto
             {
                 Id = f.Id,
-                Code = f.Code,
+                Code = f.Code ?? string.Empty,
                 Name = f.Name,
                 FloorNumber = f.FloorNumber
             })
@@ -718,16 +730,14 @@ public class VisitorRepository : IVisitorRepository
 
         var normalizedWing = wing.Trim().ToUpperInvariant();
 
-        var societyId = await _context.SocietyUserMappings
-            .AsNoTracking()
-            .Where(x => x.UserId == currentUserId && x.IsActive)
-            .Select(x => x.SocietyId)
-            .FirstOrDefaultAsync();
+        var societyId = await ResolveSecuritySocietyIdAsync(currentUserId);
 
-        if (societyId == 0)
+        if (!societyId.HasValue)
         {
             return (null, "Authenticated security user is not mapped to an active society.");
         }
+
+        var resolvedSocietyId = societyId.Value;
 
         var residentMapping = await _context.ResidentFlatMappings
             .AsNoTracking()
@@ -737,7 +747,7 @@ public class VisitorRepository : IVisitorRepository
             .Include(m => m.SocietyWingFlatConfig)
                 .ThenInclude(c => c.FlatType)
             .Where(m => m.IsActive &&
-                        m.SocietyWingFlatConfig.SocietyId == societyId &&
+                        m.SocietyWingFlatConfig.SocietyId == resolvedSocietyId &&
                         (m.SocietyWingFlatConfig.Wing.Code.ToUpper() == normalizedWing || m.SocietyWingFlatConfig.Wing.Name.ToUpper() == normalizedWing) &&
                         (m.SocietyWingFlatConfig.FlatNumber == flatNo.ToString() || m.SocietyWingFlatConfig.FlatType.Type == flatNo.ToString()) &&
                         m.Resident.Status == "Approved")
@@ -830,6 +840,26 @@ public class VisitorRepository : IVisitorRepository
             .FirstOrDefaultAsync(r => r.UserId == sysmUserId);
     }
 
+    private async Task<int?> ResolveSecuritySocietyIdAsync(int sysmUserId)
+    {
+        var securitySocietyId = await _context.SocietySecurityMappings
+            .AsNoTracking()
+            .Where(m => m.UserID == sysmUserId && m.IsActive)
+            .Select(m => (int?)m.SocietyID)
+            .FirstOrDefaultAsync();
+
+        if (securitySocietyId.HasValue)
+        {
+            return securitySocietyId;
+        }
+
+        return await _context.SocietyUserMappings
+            .AsNoTracking()
+            .Where(m => m.UserId == sysmUserId && m.IsActive)
+            .Select(m => (int?)m.SocietyId)
+            .FirstOrDefaultAsync();
+    }
+
     private async Task<(SysmUser User, int SocietyId)> GetSecurityUserAndSocietyIdAsync(int sysmUserId)
     {
         var user = await _context.SysmUsers
@@ -841,16 +871,14 @@ public class VisitorRepository : IVisitorRepository
             throw new InvalidOperationException("Authenticated security user not found or inactive.");
         }
 
-        var mapping = await _context.SocietyUserMappings
-            .AsNoTracking()
-            .FirstOrDefaultAsync(m => m.UserId == sysmUserId && m.IsActive);
+        var societyId = await ResolveSecuritySocietyIdAsync(sysmUserId);
 
-        if (mapping == null)
+        if (!societyId.HasValue)
         {
             throw new InvalidOperationException("Security user is not associated with any active society.");
         }
 
-        return (user, mapping.SocietyId);
+        return (user, societyId.Value);
     }
 
     private async Task<int?> DeriveSocietyIdForUserAsync(int sysmUserId)
@@ -872,12 +900,31 @@ public class VisitorRepository : IVisitorRepository
             return null; // Global access
         }
 
-        if (roleCode == AppRoles.SocietyAdmin || roleCode == AppRoles.Security)
+        if (roleCode == AppRoles.Security)
         {
-            var mapping = await _context.SocietyUserMappings
+            return await ResolveSecuritySocietyIdAsync(sysmUserId);
+        }
+
+        if (roleCode == AppRoles.SocietyAdmin)
+        {
+            var adminSocietyId = await _context.PmAdminAccounts
                 .AsNoTracking()
-                .FirstOrDefaultAsync(m => m.UserId == sysmUserId && m.IsActive);
-            return mapping?.SocietyId;
+                .Where(p => p.IsActive &&
+                    ((user.AdminID.HasValue && p.ID == user.AdminID.Value) ||
+                     (user.Email != null && p.Email == user.Email)))
+                .Select(p => (int?)p.SocietyID)
+                .FirstOrDefaultAsync();
+
+            if (adminSocietyId.HasValue)
+            {
+                return adminSocietyId;
+            }
+
+            return await _context.SocietyUserMappings
+                .AsNoTracking()
+                .Where(m => m.UserId == sysmUserId && m.IsActive)
+                .Select(m => (int?)m.SocietyId)
+                .FirstOrDefaultAsync();
         }
 
         if (roleCode == AppRoles.Resident)

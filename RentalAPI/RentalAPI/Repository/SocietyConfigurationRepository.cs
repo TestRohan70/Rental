@@ -1016,16 +1016,20 @@ public class SocietyConfigurationRepository : ISocietyConfigurationRepository
             throw new InvalidOperationException(
                 "Selected flat type does not exist.");
 
-        // 5. Check duplicate Flat Number
-        var duplicateFlat = await _context.PmFlatConfigs
+        // 5. Check duplicate Flat Number within the same society, wing, and floor
+        var duplicateFlat = await _context.PmSocietyWingFlatConfigs
             .AnyAsync(
-                x => x.FlatNumber == code &&
+                x => x.SocietyId == dto.SocietyId &&
+                     x.WingId == dto.WingId &&
+                     x.FloorId == dto.FloorId &&
+                     x.FlatNumber != null &&
+                     x.FlatNumber.ToLower() == code.ToLower() &&
                      x.IsActive,
                 cancellationToken);
 
         if (duplicateFlat)
             throw new InvalidOperationException(
-                $"Flat number '{code}' already exists.");
+                $"Flat number '{code}' already exists on this floor.");
 
         // 6. Create pmFlatConfig
         var flatConfig = new PmFlatConfig
@@ -1145,16 +1149,20 @@ public class SocietyConfigurationRepository : ISocietyConfigurationRepository
             throw new InvalidOperationException(
                 "Selected flat type does not exist.");
 
-        // Check duplicate flat number
-        var duplicate = await _context.PmFlatConfigs
+        // Check duplicate flat number within the same society, wing, and floor
+        var duplicate = await _context.PmSocietyWingFlatConfigs
             .AnyAsync(
-                x => x.FlatNumber == code &&
+                x => x.SocietyId == dto.SocietyId &&
+                     x.WingId == dto.WingId &&
+                     x.FloorId == dto.FloorId &&
+                     x.FlatNumber != null &&
+                     x.FlatNumber.ToLower() == code.ToLower() &&
                      x.IsActive,
                 cancellationToken);
 
         if (duplicate)
             throw new InvalidOperationException(
-                $"Flat number '{code}' already exists.");
+                $"Flat number '{code}' already exists on this floor.");
 
         // Create pmFlatConfig
         var flat = new PmFlatConfig

@@ -87,14 +87,29 @@ public class AuthController : ControllerBase
 
 
         int? societyId = null;
-        if (roleCode == AppRoles.SocietyAdmin || roleCode == AppRoles.Security)
+        if (roleCode == AppRoles.SocietyAdmin)
         {
-            //var userMapping = await _context.SocietyUserMappings
-            //    .FirstOrDefaultAsync(m => m.UserId == user.Id && m.IsActive);
-            //societyId = userMapping?.SocietyId;
-            societyId = await _context.PmAdminAccounts.Where(p => p.Email == user.Email && p.IsActive)
-                         .Select(p => (int?)p.SocietyID)
-                         .FirstOrDefaultAsync();
+            societyId = await _context.PmAdminAccounts
+                .Where(p => p.IsActive &&
+                    ((user.AdminID.HasValue && p.ID == user.AdminID.Value) ||
+                     (user.Email != null && p.Email == user.Email)))
+                .Select(p => (int?)p.SocietyID)
+                .FirstOrDefaultAsync();
+        }
+        else if (roleCode == AppRoles.Security)
+        {
+            societyId = await _context.SocietySecurityMappings
+                .Where(m => m.UserID == user.Id && m.IsActive)
+                .Select(m => (int?)m.SocietyID)
+                .FirstOrDefaultAsync();
+
+            if (!societyId.HasValue)
+            {
+                societyId = await _context.SocietyUserMappings
+                    .Where(m => m.UserId == user.Id && m.IsActive)
+                    .Select(m => (int?)m.SocietyId)
+                    .FirstOrDefaultAsync();
+            }
         }
 
         if (roleCode == "RESIDENT")
