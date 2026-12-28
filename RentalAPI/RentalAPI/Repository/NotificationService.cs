@@ -3,7 +3,9 @@ using Microsoft.EntityFrameworkCore;
 using RentalAPI.Constants;
 using RentalAPI.Hubs;
 using RentalAPI.Models;
+using RentalAPI.Services.IServices;
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -14,15 +16,18 @@ namespace RentalAPI.Services
         private readonly AppDbContext _context;
         private readonly ILogger<NotificationService> _logger;
         private readonly IHubContext<NotificationHub> _hubContext;
+        private readonly IFcmPushService _fcmPushService;
 
         public NotificationService(
             AppDbContext context,
             ILogger<NotificationService> logger,
-            IHubContext<NotificationHub> hubContext)
+            IHubContext<NotificationHub> hubContext,
+            IFcmPushService fcmPushService)
         {
             _context = context;
             _logger = logger;
             _hubContext = hubContext;
+            _fcmPushService = fcmPushService;
         }
 
         public async Task CreateResidentRegistrationNotification(Resident resident)
@@ -235,6 +240,26 @@ namespace RentalAPI.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "SignalR push failed for UserId {UserId}", notification.UserId);
+            }
+
+            try
+            {
+                await _fcmPushService.SendToUserAsync(
+                    notification.UserId,
+                    notification.Title,
+                    notification.Message,
+                    new Dictionary<string, string>
+                    {
+                        ["notificationId"] = notification.Id.ToString(),
+                        ["residentId"] = notification.ResidentId?.ToString() ?? string.Empty,
+                        ["title"] = notification.Title,
+                        ["body"] = notification.Message,
+                        ["route"] = "/notifications"
+                    });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "FCM push failed for UserId {UserId}", notification.UserId);
             }
         }
     }

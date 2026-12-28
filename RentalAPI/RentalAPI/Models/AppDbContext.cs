@@ -27,6 +27,8 @@ public partial class AppDbContext : DbContext
 
     public virtual DbSet<Notification> Notifications { get; set; }
 
+    public virtual DbSet<DeviceToken> DeviceTokens { get; set; }
+
     public virtual DbSet<VisitorRequest> VisitorRequests { get; set; }
 
     public virtual DbSet<VisitorStatus> VisitorStatuses { get; set; }
@@ -225,6 +227,24 @@ public partial class AppDbContext : DbContext
                 .WithMany(p => p.Notifications)
                 .HasForeignKey(d => d.UserId)
                 .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<DeviceToken>(entity =>
+        {
+            entity.ToTable("DeviceTokens");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Token).HasMaxLength(512).IsRequired();
+            entity.Property(e => e.Platform).HasMaxLength(20).IsRequired();
+            entity.Property(e => e.CreatedDate).HasColumnType(dateTimeColumnType);
+            entity.Property(e => e.UpdatedDate).HasColumnType(dateTimeColumnType);
+
+            entity.HasIndex(e => e.Token, "UX_DeviceTokens_Token").IsUnique();
+            entity.HasIndex(e => new { e.UserId, e.IsActive }, "IX_DeviceTokens_UserId_IsActive");
+
+            entity.HasOne(d => d.User)
+                .WithMany()
+                .HasForeignKey(d => d.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
 

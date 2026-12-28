@@ -53,6 +53,7 @@ builder.Services.AddScoped<IAdminRepository, AdminRepository>();
 builder.Services.AddScoped<IVisitorRepository, VisitorRepository>();
 builder.Services.AddScoped<IVisitorPhotoStorageService, VisitorPhotoStorageService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
+builder.Services.AddSingleton<IFcmPushService, FcmPushService>();
 builder.Services.AddScoped<ISocietyAlertRepository, SocietyAlertRepository>();
 builder.Services.AddScoped<ISocietyConfigurationRepository, SocietyConfigurationRepository>();
 builder.Services.AddScoped<IPmAccountService, PmAccountService>();

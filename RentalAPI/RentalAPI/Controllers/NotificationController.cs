@@ -96,4 +96,84 @@ public class NotificationController : ControllerBase
         await _context.SaveChangesAsync();
         return Ok(new { success = true });
     }
+
+    [HttpPost("device-token")]
+    public async Task<IActionResult> RegisterDeviceToken([FromBody] DeviceTokenDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto?.Token))
+        {
+            return BadRequest(new { message = "Device token is required." });
+        }
+
+        var userId = GetCurrentUserId();
+        var trimmedToken = dto.Token.Trim();
+        var platform = string.IsNullOrWhiteSpace(dto.Platform)
+            ? "android"
+            : dto.Platform.Trim().ToLowerInvariant();
+        var now = DateTime.UtcNow;
+
+        var existing = await _context.DeviceTokens
+            .FirstOrDefaultAsync(t => t.Token == trimmedToken);
+
+        if (existing != null)
+        {
+            existing.UserId = userId;
+            existing.Platform = platform;
+            existing.IsActive = true;
+            existing.UpdatedDate = now;
+        }
+        else
+        {
+            await _context.DeviceTokens.AddAsync(new DeviceToken
+            {
+                UserId = userId,
+                Token = trimmedToken,
+                Platform = platform,
+                IsActive = true,
+                CreatedDate = now,
+                UpdatedDate = now
+            });
+        }
+
+        await _context.SaveChangesAsync();
+        return Ok(new { success = true, message = "Device token registered." });
+    }
+
+    [HttpDelete("device-token")]
+    public async Task<IActionResult> RemoveDeviceToken(
+        [FromQuery] string? token,
+        [FromBody] RemoveDeviceTokenDto? dto)
+    {
+        var rawToken = !string.IsNullOrWhiteSpace(token) ? token : dto?.Token;
+        if (string.IsNullOrWhiteSpace(rawToken))
+        {
+            return BadRequest(new { message = "Device token is required." });
+        }
+
+        var userId = GetCurrentUserId();
+        var trimmedToken = rawToken.Trim();
+
+        var existing = await _context.DeviceTokens
+            .FirstOrDefaultAsync(t => t.Token == trimmedToken && t.UserId == userId);
+
+        if (existing != null)
+        {
+            existing.IsActive = false;
+            existing.UpdatedDate = DateTime.UtcNow;
+            await _context.SaveChangesAsync();
+        }
+
+        return Ok(new { success = true });
+    }
+}
+
+public class DeviceTokenDto
+{
+    public string Token { get; set; } = string.Empty;
+    public string? Platform { get; set; }
+}
+
+public class RemoveDeviceTokenDto
+{
+    public string Token { get; set; } = string.Empty;
 }
