@@ -77,47 +77,8 @@ public class AuthController : ControllerBase
                 return Unauthorized(new { Message = "Invalid Username or Password." });
             }
 
-<<<<<<< HEAD
-
-
-        }
-
-
-
-
-        int? societyId = null;
-        if (roleCode == AppRoles.SocietyAdmin)
-        {
-            societyId = await _context.PmAdminAccounts
-                .Where(p => p.IsActive &&
-                    ((user.AdminID.HasValue && p.ID == user.AdminID.Value) ||
-                     (user.Email != null && p.Email == user.Email)))
-                .Select(p => (int?)p.SocietyID)
-                .FirstOrDefaultAsync();
-        }
-        else if (roleCode == AppRoles.Security)
-        {
-            societyId = await _context.SocietySecurityMappings
-                .Where(m => m.UserID == user.Id && m.IsActive)
-                .Select(m => (int?)m.SocietyID)
-                .FirstOrDefaultAsync();
-
-            if (!societyId.HasValue)
-            {
-                societyId = await _context.SocietyUserMappings
-                    .Where(m => m.UserId == user.Id && m.IsActive)
-                    .Select(m => (int?)m.SocietyId)
-                    .FirstOrDefaultAsync();
-            }
-        }
-
-        if (roleCode == "RESIDENT")
-        {
-            if (user.Resident == null)
-=======
             societyId = account?.SocietyID;
             if (!societyId.HasValue)
->>>>>>> d56be1c95a3dba84fe3d22ad80a8dbefef264a28
             {
                 return Unauthorized(new { Message = "SocietyAdmin is not associated with an active society." });
             }
@@ -136,6 +97,15 @@ public class AuthController : ControllerBase
                     .Where(m => m.UserID == user.Id && m.IsActive)
                     .Select(m => (int?)m.SocietyID)
                     .FirstOrDefaultAsync();
+
+                if (!societyId.HasValue)
+                {
+                    societyId = await _context.SocietyUserMappings
+                        .AsNoTracking()
+                        .Where(m => m.UserId == user.Id && m.IsActive)
+                        .Select(m => (int?)m.SocietyId)
+                        .FirstOrDefaultAsync();
+                }
 
                 if (!societyId.HasValue)
                 {
