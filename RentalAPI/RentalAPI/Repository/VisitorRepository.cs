@@ -947,6 +947,13 @@ public class VisitorRepository : IVisitorRepository
         return status;
     }
 
+    private async Task<Resident?> GetResidentBySysmUserIdAsync(int sysmUserId)
+    {
+        return await _context.Residents
+            .AsNoTracking()
+            .FirstOrDefaultAsync(r => r.UserId == sysmUserId);
+    }
+
     private async Task<Resident> GetApprovedResidentBySysmUserIdAsync(int sysmUserId)
     {
         var resident = await _context.Residents
