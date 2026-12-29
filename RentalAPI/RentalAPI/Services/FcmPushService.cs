@@ -122,42 +122,67 @@ public class FcmPushService : IFcmPushService
             }
 
             var payloadData = data ?? new Dictionary<string, string>();
+            var isVisitorApproval =
+                payloadData.TryGetValue("type", out var msgType) &&
+                string.Equals(msgType, "visitor_approval", StringComparison.OrdinalIgnoreCase);
+
             var invalidTokens = new List<DeviceToken>();
 
             foreach (var device in tokens)
             {
-                var message = new Message
+                var isAndroid = string.Equals(device.Platform, "android", StringComparison.OrdinalIgnoreCase);
+
+                Message message;
+                if (isVisitorApproval && isAndroid)
                 {
-                    Token = device.Token,
-                    Notification = new FirebaseAdmin.Messaging.Notification
+                    // High-priority data-only Android FCM message so firebaseMessagingBackgroundHandler
+                    // ALWAYS runs even when the app is killed or locked, triggering the full-screen alarm UI.
+                    message = new Message
                     {
-                        Title = title,
-                        Body = body
-                    },
-                    Data = payloadData,
-                    Android = new AndroidConfig
-                    {
-                        Priority = Priority.High,
-                        Notification = new AndroidNotification
+                        Token = device.Token,
+                        Data = payloadData,
+                        Android = new AndroidConfig
                         {
-                            ChannelId = "premisus_alerts",
-                            Sound = "default",
-                            DefaultSound = true,
-                            DefaultVibrateTimings = true,
-                            Priority = NotificationPriority.MAX,
-                            ClickAction = "FLUTTER_NOTIFICATION_CLICK"
+                            Priority = Priority.High,
+                            TimeToLive = TimeSpan.FromSeconds(60)
                         }
-                    },
-                    Apns = new ApnsConfig
+                    };
+                }
+                else
+                {
+                    message = new Message
                     {
-                        Aps = new Aps
+                        Token = device.Token,
+                        Notification = new FirebaseAdmin.Messaging.Notification
                         {
-                            Sound = "default",
-                            Badge = 1,
-                            ContentAvailable = true
+                            Title = title,
+                            Body = body
+                        },
+                        Data = payloadData,
+                        Android = new AndroidConfig
+                        {
+                            Priority = Priority.High,
+                            Notification = new AndroidNotification
+                            {
+                                ChannelId = isVisitorApproval ? "premisus_gate_alarm" : "premisus_alerts",
+                                Sound = "default",
+                                DefaultSound = true,
+                                DefaultVibrateTimings = true,
+                                Priority = NotificationPriority.MAX,
+                                ClickAction = "FLUTTER_NOTIFICATION_CLICK"
+                            }
+                        },
+                        Apns = new ApnsConfig
+                        {
+                            Aps = new Aps
+                            {
+                                Sound = "default",
+                                Badge = 1,
+                                ContentAvailable = true
+                            }
                         }
-                    }
-                };
+                    };
+                }
 
                 try
                 {

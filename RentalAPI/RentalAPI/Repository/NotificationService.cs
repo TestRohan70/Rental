@@ -88,7 +88,16 @@ namespace RentalAPI.Services
 
             await _context.Notifications.AddAsync(notification);
             await _context.SaveChangesAsync();
-            await PushToUserAsync(notification);
+
+            await PushToUserAsync(notification, new Dictionary<string, string>
+            {
+                ["type"] = "visitor_approval",
+                ["visitorRequestId"] = request.Id.ToString(),
+                ["visitorName"] = request.VisitorName ?? string.Empty,
+                ["wing"] = request.Wing ?? string.Empty,
+                ["flatNumber"] = flatDisplay,
+                ["purpose"] = request.Purpose ?? string.Empty
+            });
         }
 
         public async Task CreateUnplannedVisitorApprovedNotification(VisitorRequest request)
@@ -220,7 +229,9 @@ namespace RentalAPI.Services
             return request.FlatNo is > 0 ? request.FlatNo.Value.ToString() : "-";
         }
 
-        private async Task PushToUserAsync(Notification notification)
+        private async Task PushToUserAsync(
+            Notification notification,
+            Dictionary<string, string>? extraData = null)
         {
             try
             {
@@ -244,18 +255,28 @@ namespace RentalAPI.Services
 
             try
             {
+                var data = new Dictionary<string, string>
+                {
+                    ["notificationId"] = notification.Id.ToString(),
+                    ["residentId"] = notification.ResidentId?.ToString() ?? string.Empty,
+                    ["title"] = notification.Title,
+                    ["body"] = notification.Message,
+                    ["route"] = "/notifications"
+                };
+
+                if (extraData != null)
+                {
+                    foreach (var kv in extraData)
+                    {
+                        data[kv.Key] = kv.Value;
+                    }
+                }
+
                 await _fcmPushService.SendToUserAsync(
                     notification.UserId,
                     notification.Title,
                     notification.Message,
-                    new Dictionary<string, string>
-                    {
-                        ["notificationId"] = notification.Id.ToString(),
-                        ["residentId"] = notification.ResidentId?.ToString() ?? string.Empty,
-                        ["title"] = notification.Title,
-                        ["body"] = notification.Message,
-                        ["route"] = "/notifications"
-                    });
+                    data);
             }
             catch (Exception ex)
             {

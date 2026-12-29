@@ -797,7 +797,7 @@ public class VisitorRepository : IVisitorRepository
             return (null, "Wing and a valid flat number are required.");
         }
 
-        var (_, societyId) = await GetSecurityUserAndSocietyIdAsync(currentUserId);
+        var (_, resolvedSocietyId) = await GetSecurityUserAndSocietyIdAsync(currentUserId);
         var normalizedWing = wing.Trim().ToUpperInvariant();
         var flatNoString = flatNo.Value.ToString();
 
@@ -809,8 +809,7 @@ public class VisitorRepository : IVisitorRepository
             .Include(m => m.SocietyWingFlatConfig)
                 .ThenInclude(c => c.FlatType)
             .Where(m => m.IsActive &&
-                        m.SocietyWingFlatConfig.IsActive &&
-                        m.SocietyWingFlatConfig.SocietyId == societyId &&
+                        m.SocietyWingFlatConfig.SocietyId == resolvedSocietyId &&
                         (m.SocietyWingFlatConfig.Wing.Code.ToUpper() == normalizedWing ||
                          m.SocietyWingFlatConfig.Wing.Name.ToUpper() == normalizedWing) &&
                         (m.SocietyWingFlatConfig.FlatNumber == flatNoString ||
@@ -948,35 +947,15 @@ public class VisitorRepository : IVisitorRepository
         return status;
     }
 
-    private async Task<Resident?> GetResidentBySysmUserIdAsync(int sysmUserId)
-    {
-        return await _context.Residents
-            .AsNoTracking()
-            .FirstOrDefaultAsync(r => r.UserId == sysmUserId);
-    }
-
     private async Task<Resident> GetApprovedResidentBySysmUserIdAsync(int sysmUserId)
     {
-        var user = await _context.SysmUsers
+        var resident = await _context.Residents
             .AsNoTracking()
-            .Include(u => u.RoleNavigation)
-            .FirstOrDefaultAsync(u => u.Id == sysmUserId && u.IsActive);
+            .FirstOrDefaultAsync(r => r.UserId == sysmUserId);
 
-        if (user == null)
-        {
-            throw new UnauthorizedAccessException("Authenticated resident account is inactive or missing.");
-        }
-
-        var roleCode = user.RoleNavigation?.Code ?? user.Role;
-        if (!string.Equals(roleCode, AppRoles.Resident, StringComparison.OrdinalIgnoreCase))
-        {
-            throw new UnauthorizedAccessException("Only residents can perform this operation.");
-        }
-
-        var resident = await GetResidentBySysmUserIdAsync(sysmUserId);
         if (resident == null)
         {
-            throw new InvalidOperationException("Authenticated user is not registered as a resident.");
+            throw new UnauthorizedAccessException("Resident profile not found for this account.");
         }
 
         if (!string.Equals(resident.Status, "Approved", StringComparison.OrdinalIgnoreCase))
@@ -985,6 +964,26 @@ public class VisitorRepository : IVisitorRepository
         }
 
         return resident;
+    }
+
+    private async Task<int?> ResolveSecuritySocietyIdAsync(int sysmUserId)
+    {
+        var societyId = await _context.SocietySecurityMappings
+            .AsNoTracking()
+            .Where(m => m.UserID == sysmUserId && m.IsActive)
+            .Select(m => (int?)m.SocietyID)
+            .FirstOrDefaultAsync();
+
+        if (!societyId.HasValue)
+        {
+            societyId = await _context.SocietyUserMappings
+                .AsNoTracking()
+                .Where(m => m.UserId == sysmUserId && m.IsActive)
+                .Select(m => (int?)m.SocietyId)
+                .FirstOrDefaultAsync();
+        }
+
+        return societyId;
     }
 
     private async Task<(SysmUser User, int SocietyId)> GetSecurityUserAndSocietyIdAsync(int sysmUserId)
@@ -1005,20 +1004,7 @@ public class VisitorRepository : IVisitorRepository
             throw new UnauthorizedAccessException("Only security personnel can perform gate operations.");
         }
 
-        var societyId = await _context.SocietySecurityMappings
-            .AsNoTracking()
-            .Where(m => m.UserID == sysmUserId && m.IsActive)
-            .Select(m => (int?)m.SocietyID)
-            .FirstOrDefaultAsync();
-
-        if (!societyId.HasValue)
-        {
-            societyId = await _context.SocietyUserMappings
-                .AsNoTracking()
-                .Where(m => m.UserId == sysmUserId && m.IsActive)
-                .Select(m => (int?)m.SocietyId)
-                .FirstOrDefaultAsync();
-        }
+        var societyId = await ResolveSecuritySocietyIdAsync(sysmUserId);
 
         if (!societyId.HasValue)
         {
@@ -1049,54 +1035,28 @@ public class VisitorRepository : IVisitorRepository
 
         if (string.Equals(roleCode, AppRoles.Security, StringComparison.OrdinalIgnoreCase))
         {
-            var societyId = await _context.SocietySecurityMappings
-                .AsNoTracking()
-                .Where(m => m.UserID == sysmUserId && m.IsActive)
-                .Select(m => (int?)m.SocietyID)
-                .FirstOrDefaultAsync();
-
-            if (!societyId.HasValue)
-            {
-                societyId = await _context.SocietyUserMappings
-                    .AsNoTracking()
-                    .Where(m => m.UserId == sysmUserId && m.IsActive)
-                    .Select(m => (int?)m.SocietyId)
-                    .FirstOrDefaultAsync();
-            }
-
+            var societyId = await ResolveSecuritySocietyIdAsync(sysmUserId);
             if (!societyId.HasValue)
             {
                 throw new UnauthorizedAccessException("Security user is not associated with any active society.");
             }
-
             return (false, societyId.Value);
         }
 
         if (string.Equals(roleCode, AppRoles.SocietyAdmin, StringComparison.OrdinalIgnoreCase))
         {
-            var societyId = await _context.PmAdminAccounts
+            var adminAccount = await _context.PmAdminAccounts
                 .AsNoTracking()
-                .Where(a => a.IsActive &&
+                .FirstOrDefaultAsync(a => a.IsActive &&
                     ((user.AdminID.HasValue && a.ID == user.AdminID.Value) ||
-                     (user.Email != null && a.Email.ToLower() == user.Email.ToLower())))
-                .Select(a => (int?)a.SocietyID)
-                .FirstOrDefaultAsync();
+                     (user.Email != null && a.Email.ToLower() == user.Email.ToLower())));
 
-            if (!societyId.HasValue)
-            {
-                societyId = await _context.SocietyUserMappings
-                    .AsNoTracking()
-                    .Where(m => m.UserId == sysmUserId && m.IsActive)
-                    .Select(m => (int?)m.SocietyId)
-                    .FirstOrDefaultAsync();
-            }
-
-            if (!societyId.HasValue)
+            if (adminAccount == null)
             {
                 throw new UnauthorizedAccessException("SocietyAdmin is not associated with any active society.");
             }
 
-            return (false, societyId.Value);
+            return (false, adminAccount.SocietyID);
         }
 
         throw new UnauthorizedAccessException("You are not authorized to access society visitor records.");
