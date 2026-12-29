@@ -298,16 +298,22 @@ public class VisitorController : ControllerBase
 
     [HttpGet("photos/{fileName}")]
     [AllowAnonymous]
-    public IActionResult GetVisitorPhoto(string fileName, [FromQuery] long? exp, [FromQuery] string? sig)
+    public async Task<IActionResult> GetVisitorPhoto(string fileName, [FromQuery] long? exp, [FromQuery] string? sig, CancellationToken cancellationToken)
     {
         var isAuthenticated = User?.Identity?.IsAuthenticated == true;
         var hasValidSignature = exp.HasValue &&
                                 !string.IsNullOrWhiteSpace(sig) &&
                                 _photoUrlSigner.ValidateSignedRequest(fileName, exp.Value, sig);
 
-        if (!isAuthenticated && !hasValidSignature)
+        if (!hasValidSignature && (!isAuthenticated || Request.Query.ContainsKey("sig") || Request.Query.ContainsKey("exp")))
         {
             return Unauthorized(new { message = "Authentication or valid signed token is required to access visitor photos." });
+        }
+
+        if (isAuthenticated && !await _queryService.CanReadPhotoAsync(
+                _currentUser.GetRequiredUserId(), fileName, cancellationToken))
+        {
+            return NotFound(new { message = "Visitor photo not found." });
         }
 
         var fileResult = _photoStorage.OpenRead(fileName);
@@ -316,7 +322,7 @@ public class VisitorController : ControllerBase
             return NotFound(new { message = "Visitor photo not found." });
         }
 
-        Response.Headers["Cache-Control"] = "private, max-age=300";
+        Response.Headers["Cache-Control"] = "private, no-store";
         return File(fileResult.Value.Stream, fileResult.Value.ContentType);
     }
 }

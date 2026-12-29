@@ -2,6 +2,7 @@ using Premisus.Application.Common.Interfaces;
 using Premisus.Application.Features.NotificationManagement.Interfaces;
 using Premisus.Application.Features.ResidentManagement.DTOs;
 using Premisus.Application.Features.ResidentManagement.Interfaces;
+using Premisus.Domain.Common;
 using Premisus.Domain.Constants;
 using Premisus.Domain.Entities;
 using System;
@@ -302,8 +303,8 @@ public sealed class ResidentService : IResidentService
             NoofParking = existing.NoofParking,
             Status = existing.Status,
             ApprovedBy = existing.ApprovedBy,
-            CreatedDate = existing.CreatedDate,
-            UpdatedDate = existing.UpdatedDate,
+            CreatedDate = UtcDateTime.SpecifyUtc(existing.CreatedDate),
+            UpdatedDate = UtcDateTime.SpecifyUtc(existing.UpdatedDate),
             UserName = existing.User?.UserName,
             Email = existing.User?.Email,
             SocietyId = primaryMapping?.SocietyWingFlatConfig?.SocietyId
@@ -373,6 +374,7 @@ public sealed class ResidentService : IResidentService
         NoofParking = resident.NoofParking,
         Status = resident.Status,
         ApprovedBy = resident.ApprovedBy,
-        CreatedDate = resident.CreatedDate
+        CreatedDate = UtcDateTime.SpecifyUtc(resident.CreatedDate),
+        UpdatedDate = UtcDateTime.SpecifyUtc(resident.UpdatedDate)
     };
 }

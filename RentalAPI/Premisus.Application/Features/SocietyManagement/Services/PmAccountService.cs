@@ -1,6 +1,7 @@
 using Premisus.Application.Common.Interfaces;
 using Premisus.Application.Features.SocietyManagement.DTOs;
 using Premisus.Application.Features.SocietyManagement.Interfaces;
+using Premisus.Domain.Common;
 using Premisus.Domain.Entities;
 using System;
 using System.Collections.Generic;
@@ -71,10 +72,19 @@ public class PmAccountService : IPmAccountService
             throw new ArgumentException("Society name is required.", nameof(dto));
         }
 
+        // The edit form omits the generated signup code.
+        var code = dto.Code?.Trim();
+        if (string.IsNullOrEmpty(code))
+        {
+            var current = await _repository.GetByIdAsync(id);
+            if (current == null) return null;
+            code = current.Code;
+        }
+
         var entity = new PmAccount
         {
             SocName = dto.SocName.Trim(),
-            Code = dto.Code?.Trim(),
+            Code = code,
             Email = dto.Email?.Trim(),
             Phone = dto.Phone?.Trim(),
             IsActive = dto.IsActive,
@@ -100,7 +110,7 @@ public class PmAccountService : IPmAccountService
         Phone = account.Phone,
         IsActive = account.IsActive,
         SpcDtl = account.SpcDtl,
-        CreatedDate = account.CreatedDate,
-        ModifiedDate = account.ModifiedDate
+        CreatedDate = UtcDateTime.SpecifyUtc(account.CreatedDate),
+        ModifiedDate = UtcDateTime.SpecifyUtc(account.ModifiedDate)
     };
 }

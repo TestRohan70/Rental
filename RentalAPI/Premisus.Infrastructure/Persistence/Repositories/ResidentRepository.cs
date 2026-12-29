@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Premisus.Application.Features.ResidentManagement.DTOs;
 using Premisus.Application.Features.ResidentManagement.Interfaces;
+using Premisus.Domain.Common;
 using Premisus.Domain.Entities;
 using Premisus.Infrastructure.Persistence;
 using System.Collections.Generic;
@@ -183,8 +184,8 @@ public class ResidentRepository : IResidentRepository
             NoofParking = r.NoofParking,
             Status = r.Status,
             ApprovedBy = r.ApprovedBy,
-            CreatedDate = r.CreatedDate,
-            UpdatedDate = r.UpdatedDate,
+            CreatedDate = UtcDateTime.SpecifyUtc(r.CreatedDate),
+            UpdatedDate = UtcDateTime.SpecifyUtc(r.UpdatedDate),
             UserName = r.User?.UserName,
             Email = r.User?.Email,
             SocietyId = primaryMapping?.SocietyWingFlatConfig?.SocietyId

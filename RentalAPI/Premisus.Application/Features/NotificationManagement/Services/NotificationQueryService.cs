@@ -1,5 +1,6 @@
 using Premisus.Application.Features.NotificationManagement.DTOs;
 using Premisus.Application.Features.NotificationManagement.Interfaces;
+using Premisus.Domain.Common;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -22,14 +23,14 @@ public sealed class NotificationQueryService : INotificationQueryService
         int userId,
         CancellationToken cancellationToken = default)
     {
-        ValidateUserId(userId);
+        await RequireActiveUserAsync(userId, cancellationToken);
 
         var items = await _repository.GetLatestForUserAsync(userId, DefaultMaxNotifications, cancellationToken);
 
         return items
             .Select(n => n with
             {
-                CreatedDate = DateTime.SpecifyKind(n.CreatedDate, DateTimeKind.Utc)
+                CreatedDate = UtcDateTime.SpecifyUtc(n.CreatedDate)
             })
             .ToList();
     }
@@ -38,7 +39,7 @@ public sealed class NotificationQueryService : INotificationQueryService
         int userId,
         CancellationToken cancellationToken = default)
     {
-        ValidateUserId(userId);
+        await RequireActiveUserAsync(userId, cancellationToken);
 
         var unreadCount = await _repository.GetUnreadCountAsync(userId, cancellationToken);
         return new UnreadCountResponseDto(unreadCount);
@@ -49,7 +50,7 @@ public sealed class NotificationQueryService : INotificationQueryService
         int notificationId,
         CancellationToken cancellationToken = default)
     {
-        ValidateUserId(userId);
+        await RequireActiveUserAsync(userId, cancellationToken);
 
         if (notificationId <= 0)
         {
@@ -63,16 +64,21 @@ public sealed class NotificationQueryService : INotificationQueryService
         int userId,
         CancellationToken cancellationToken = default)
     {
-        ValidateUserId(userId);
+        await RequireActiveUserAsync(userId, cancellationToken);
 
         await _repository.MarkAllAsReadAsync(userId, cancellationToken);
     }
 
-    private static void ValidateUserId(int userId)
+    private async Task RequireActiveUserAsync(int userId, CancellationToken cancellationToken)
     {
         if (userId <= 0)
         {
             throw new UnauthorizedAccessException("Authenticated user identity is missing or invalid.");
+        }
+
+        if (!await _repository.IsUserActiveAsync(userId, cancellationToken))
+        {
+            throw new UnauthorizedAccessException("Authenticated account is inactive or missing.");
         }
     }
 }

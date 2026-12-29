@@ -10,7 +10,7 @@ public sealed record PublicFloorDto(int FloorId, string FloorName, int SocietyId
 public sealed record PublicFlatConfigDto(
     int SocietyWingFlatConfigId,
     int FlatId,
-    int FlatTypeId,
+    int? FlatTypeId,
     string? FlatNumber,
     string FlatTypeName,
     int FloorId,

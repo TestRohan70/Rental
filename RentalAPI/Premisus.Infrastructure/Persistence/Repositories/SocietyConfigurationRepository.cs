@@ -22,6 +22,13 @@ public class SocietyConfigurationRepository : ISocietyConfigurationRepository
         _logger = logger;
     }
 
+    public Task<List<FlatCategoryDto>> GetFlatCategoriesAsync(CancellationToken cancellationToken = default) =>
+        _context.FlatCategoryMasters.AsNoTracking()
+            .Where(category => category.Type != null && category.Type.Trim() != "")
+            .OrderBy(category => category.Id)
+            .Select(category => new FlatCategoryDto(category.Id, category.Type!))
+            .ToListAsync(cancellationToken);
+
     public async Task<List<SocietyFlatConfigResponseDto>> GetSocietyFlatsAsync(
         int societyId,
         CancellationToken cancellationToken = default)
@@ -45,7 +52,7 @@ public class SocietyConfigurationRepository : ISocietyConfigurationRepository
                 FloorNumber = config.Floor.FloorNumber,
                 Code = config.FlatNumber ?? string.Empty,
                 TypeId = config.FlatTypeId,
-                TypeName = config.FlatType.Type,
+                TypeName = config.FlatType != null ? config.FlatType.Type : null,
                 IsActive = config.IsActive
             })
             .ToListAsync(cancellationToken);
@@ -92,8 +99,8 @@ public class SocietyConfigurationRepository : ISocietyConfigurationRepository
             .Select(x => new FloorResponseDto
             {
                 Id = x.Id,
-                SocietyID = x.SocietyID,
-                WingID = x.WingID,
+                SocietyID = x.SocietyID ?? societyId,
+                WingID = x.WingID ?? 0,
                 Code = x.Code ?? string.Empty,
                 Name = x.Name,
                 FloorNumber = x.FloorNumber,
@@ -126,13 +133,13 @@ public class SocietyConfigurationRepository : ISocietyConfigurationRepository
                 config.Floor.IsActive &&
                 config.Floor.SocietyID == societyId &&
                 config.Floor.WingID == wingId)
-            .OrderBy(config => config.FlatNumber ?? config.FlatType.Type)
+            .OrderBy(config => config.FlatNumber ?? (config.FlatType != null ? config.FlatType.Type : string.Empty))
             .Select(config => new ResidentFlatConfigResponseDto
             {
                 SocietyWingFlatConfigId = config.Id,
                 FlatId = config.FlatID,
                 FlatNumber = config.FlatNumber,
-                FlatTypeName = config.FlatType.Type,
+                FlatTypeName = config.FlatType != null ? config.FlatType.Type : null,
                 FloorId = config.FloorId,
                 FloorName = config.Floor.Name,
                 WingId = config.WingId,

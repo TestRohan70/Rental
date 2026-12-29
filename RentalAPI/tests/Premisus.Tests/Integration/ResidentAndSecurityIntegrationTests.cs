@@ -382,6 +382,10 @@ public class ResidentAndSecurityIntegrationTests : IClassFixture<PremisusWebAppl
 
         (await residentClient.GetAsync("/api/Resident")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
         (await residentClient.GetAsync("/api/Visitor/resident")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await residentClient.GetAsync("/api/Notification")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await residentClient.GetAsync("/api/Notification/unread-count")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await residentClient.PostAsync("/api/Notification/1/read", null)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await residentClient.PostAsync("/api/Notification/read-all", null)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
         (await admin1Client.GetAsync($"/api/Resident/{residentId}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await superClient.GetAsync($"/api/Resident/{residentId}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
         (await securityClient.GetAsync($"/api/Visitor/lookup?wingId=1&floorId=1&flatId={dedicatedConfigId}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
@@ -629,5 +633,118 @@ public class ResidentAndSecurityIntegrationTests : IClassFixture<PremisusWebAppl
         {
             societyID = socOrphan, name = "Orph", email = $"ok_o_{suffix}@test.local", username = $"ok_o_{suffix}", password = "Password@123"
         })).StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task AdminController_ApproveAndReject_SetAuthenticatedApprovedBy_AndApiDtosSerializeUtcWithZ()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..6];
+        using var anonClient = CreateClient();
+
+        // Register a pending resident in Society 1
+        var signupResp = await anonClient.PostAsJsonAsync("/api/public/resident/signup", new SelfRegisterResidentDto
+        {
+            Name = $"ReviewTarget {suffix}",
+            Email = $"review_{suffix}@test.local",
+            Password = "Password@123",
+            SocietyWingFlatConfigId = 1,
+            OwnershipType = "Tenant"
+        });
+        signupResp.StatusCode.Should().Be(HttpStatusCode.Created);
+
+        // Login as Society 1 admin (UserId = 2)
+        var loginResp = await anonClient.PostAsJsonAsync("/api/Auth/login", new LoginDto
+        {
+            UserName = "admin1",
+            Password = "Admin@123"
+        });
+        loginResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        using var loginDoc = JsonDocument.Parse(await loginResp.Content.ReadAsStringAsync());
+        var admin1UserId = loginDoc.RootElement.GetProperty("userId").GetInt32();
+        var admin1Token = loginDoc.RootElement.GetProperty("token").GetString()!;
+        using var admin1Client = CreateClient(admin1Token);
+
+        var pendingJson = await admin1Client.GetStringAsync("/api/Admin/pendingResidents");
+        using (var doc = JsonDocument.Parse(pendingJson))
+        {
+            var match = doc.RootElement.EnumerateArray()
+                .Single(e => e.GetProperty("name").GetString() == $"ReviewTarget {suffix}");
+            var createdStr = match.GetProperty("createdDate").GetString()!;
+            createdStr.Should().EndWith("Z");
+        }
+
+        var pendingList = JsonSerializer.Deserialize<List<PendingResidentDto>>(pendingJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        var targetId = pendingList.Single(p => p.Name == $"ReviewTarget {suffix}").Id;
+
+        // Unreviewed resident still has ApprovedBy == null
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            (await db.Residents.AsNoTracking().SingleAsync(r => r.Id == targetId)).ApprovedBy.Should().BeNull();
+        }
+
+        // Cross-society admin (UserId = 3, Society 2) gets 404 and cannot modify ApprovedBy
+        var admin2Token = _factory.IssueToken(3, AppRoles.SocietyAdmin, societyId: 2, roleId: 2);
+        using var admin2Client = CreateClient(admin2Token);
+        (await admin2Client.PutAsync($"/api/Admin/approve/{targetId}", null)).StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            (await db.Residents.AsNoTracking().SingleAsync(r => r.Id == targetId)).ApprovedBy.Should().BeNull();
+        }
+
+        // Society 1 Admin approves -> ApprovedBy = admin1UserId
+        (await admin1Client.PutAsync($"/api/Admin/approve/{targetId}", null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var r = await db.Residents.AsNoTracking().SingleAsync(x => x.Id == targetId);
+            r.Status.Should().Be("Approved");
+            r.ApprovedBy.Should().Be(admin1UserId);
+        }
+
+        // Society 1 Admin rejects -> ApprovedBy = admin1UserId
+        (await admin1Client.PutAsync($"/api/Admin/reject/{targetId}", null)).StatusCode.Should().Be(HttpStatusCode.OK);
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var r = await db.Residents.AsNoTracking().SingleAsync(x => x.Id == targetId);
+            r.Status.Should().Be("Rejected");
+            r.ApprovedBy.Should().Be(admin1UserId);
+        }
+
+        // Verify UTC 'Z' serialization across PmAccount, PmAdminAccount, GateStaff, and Resident endpoints
+        var superToken = _factory.IssueToken(1, AppRoles.SuperAdmin, roleId: 1);
+        using var superClient = CreateClient(superToken);
+
+        var accountsJson = await superClient.GetStringAsync("/api/PmAccount");
+        using (var doc = JsonDocument.Parse(accountsJson))
+        {
+            var first = doc.RootElement[0];
+            if (first.TryGetProperty("createdDate", out var cd))
+            {
+                cd.GetString()!.Should().EndWith("Z");
+            }
+        }
+
+        var adminAccountsJson = await superClient.GetStringAsync("/api/PmAdminAccount/society/1");
+        using (var doc = JsonDocument.Parse(adminAccountsJson))
+        {
+            doc.RootElement[0].GetProperty("createdDate").GetString()!.Should().EndWith("Z");
+        }
+
+        var gateStaffJson = await admin1Client.GetStringAsync("/api/Admin/gate-staff");
+        using (var doc = JsonDocument.Parse(gateStaffJson))
+        {
+            doc.RootElement[0].GetProperty("createdDate").GetString()!.Should().EndWith("Z");
+        }
+
+        var residentJson = await admin1Client.GetStringAsync($"/api/Resident/{targetId}");
+        using (var doc = JsonDocument.Parse(residentJson))
+        {
+            doc.RootElement.GetProperty("createdDate").GetString()!.Should().EndWith("Z");
+            doc.RootElement.GetProperty("updatedDate").GetString()!.Should().EndWith("Z");
+        }
     }
 }

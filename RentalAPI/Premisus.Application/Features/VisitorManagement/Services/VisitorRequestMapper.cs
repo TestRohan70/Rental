@@ -1,5 +1,6 @@
 using Premisus.Application.Features.VisitorManagement.DTOs;
 using Premisus.Application.Features.VisitorManagement.Interfaces;
+using Premisus.Domain.Common;
 using Premisus.Domain.Constants;
 using Premisus.Domain.Entities;
 using System;
@@ -207,13 +208,7 @@ internal static class VisitorRequestMapper
         };
     }
 
-    public static DateTime SpecifyUtc(DateTime dt)
-    {
-        return dt.Kind == DateTimeKind.Utc ? dt : DateTime.SpecifyKind(dt, DateTimeKind.Utc);
-    }
+    public static DateTime SpecifyUtc(DateTime dt) => UtcDateTime.SpecifyUtc(dt);
 
-    public static DateTime? SpecifyUtc(DateTime? dt)
-    {
-        return dt.HasValue ? SpecifyUtc(dt.Value) : null;
-    }
+    public static DateTime? SpecifyUtc(DateTime? dt) => UtcDateTime.SpecifyUtc(dt);
 }

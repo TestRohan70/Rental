@@ -11,6 +11,8 @@ public interface ISocietyConfigurationRepository
 {
     Task<List<SocietyFlatConfigResponseDto>> GetSocietyFlatsAsync(int societyId, CancellationToken cancellationToken = default);
 
+    Task<List<FlatCategoryDto>> GetFlatCategoriesAsync(CancellationToken cancellationToken = default);
+
     Task<List<WingResponseDto>> GetActiveWingsAsync(CancellationToken cancellationToken = default);
 
     Task<List<FloorResponseDto>> GetActiveFloorsAsync(

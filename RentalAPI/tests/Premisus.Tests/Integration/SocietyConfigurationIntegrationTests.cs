@@ -34,6 +34,20 @@ public class SocietyConfigurationIntegrationTests : IClassFixture<PremisusWebApp
     }
 
     [Fact]
+    public async Task FlatCategories_UseStoredIdsAndLabels_AndRequireSuperAdmin()
+    {
+        const string path = "/api/padmin/masters/flat-categories";
+        using var guest = CreateClient();
+        (await guest.GetAsync(path)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        using var admin = CreateClient(_factory.IssueToken(2, AppRoles.SocietyAdmin, 1, 2));
+        (await admin.GetAsync(path)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        using var platform = CreateClient(_factory.IssueToken(1, AppRoles.SuperAdmin));
+        var categories = await platform.GetFromJsonAsync<JsonElement[]>(path);
+        categories.Should().Contain(c => c.GetProperty("id").GetInt32() == 1 &&
+            c.GetProperty("type").GetString() == "2BHK");
+    }
+
+    [Fact]
     public async Task PAdminConfigurationEndpoints_RequireSuperAdminRole()
     {
         using var anonClient = CreateClient();
@@ -268,5 +282,101 @@ public class SocietyConfigurationIntegrationTests : IClassFixture<PremisusWebApp
         // Deactivate and recreate in Society 1 / Wing 1
         (await client.DeleteAsync($"/api/padmin/societies/1/wings/{w1}")).StatusCode.Should().Be(HttpStatusCode.OK);
         (await client.PostAsJsonAsync("/api/padmin/masters/flats", new CreateFlatDto { SocietyId = 1, WingId = w1, FloorId = f1, Code = sharedFlatCode, TypeId = 1 })).StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task GlobalFloorTemplates_AndNullableFlatTypeMappings_CoexistSafelyAcrossEndpoints()
+    {
+        var superToken = _factory.IssueToken(1, AppRoles.SuperAdmin, roleId: 1);
+        using var superClient = CreateClient(superToken);
+        using var publicClient = CreateClient();
+
+        int soc2WingId;
+        int soc2FloorId;
+        int globalTemplateFloorId;
+        int nullableFlatConfigId;
+
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+            var globalFloor = new FloorMaster
+            {
+                Code = "FLR-GLB",
+                Name = "Global Template Ground",
+                FloorNumber = 0,
+                IsActive = true,
+                SocietyID = null,
+                WingID = null
+            };
+            db.FloorMasters.Add(globalFloor);
+
+            var wing2 = new WingMaster { SocietyID = 2, Code = $"WNT{Guid.NewGuid():N}"[..8], Name = "Nullable Test Wing", IsActive = true };
+            db.WingMasters.Add(wing2);
+            await db.SaveChangesAsync();
+
+            var floor2 = new FloorMaster { SocietyID = 2, WingID = wing2.Id, Name = "Nullable Test Floor", FloorNumber = 1, IsActive = true };
+            db.FloorMasters.Add(floor2);
+
+            var flatCfg = new PmFlatConfig { FlatNumber = "901-NT", FlatTypeID = 1, IsActive = true, CreatedDate = DateTime.UtcNow };
+            db.PmFlatConfigs.Add(flatCfg);
+            await db.SaveChangesAsync();
+
+            var swfc = new PmSocietyWingFlatConfig
+            {
+                SocietyId = 2,
+                WingId = wing2.Id,
+                FloorId = floor2.Id,
+                FlatID = flatCfg.Id,
+                FlatTypeId = null,
+                FlatNumber = "901-NT",
+                IsActive = true
+            };
+            db.PmSocietyWingFlatConfigs.Add(swfc);
+            await db.SaveChangesAsync();
+
+            globalTemplateFloorId = globalFloor.Id;
+            soc2WingId = wing2.Id;
+            soc2FloorId = floor2.Id;
+            nullableFlatConfigId = swfc.Id;
+        }
+
+        // Unfiltered FloorMasters materialization keeps global templates intact
+        using (var verifyScope = _factory.Services.CreateScope())
+        {
+            var db = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var allFloors = await db.FloorMasters.AsNoTracking().ToListAsync();
+            allFloors.Should().Contain(f => f.Id == globalTemplateFloorId && f.SocietyID == null && f.WingID == null && f.IsActive);
+        }
+
+        // Society-scoped floor queries return Society 2 floor without exposing or altering global templates
+        var adminFloorsResp = await superClient.GetAsync($"/api/padmin/masters/floors?societyId=2&wingId={soc2WingId}");
+        adminFloorsResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var adminFloors = await adminFloorsResp.Content.ReadFromJsonAsync<List<FloorResponseDto>>();
+        adminFloors.Should().ContainSingle(f => f.Id == soc2FloorId && f.SocietyID == 2 && f.WingID == soc2WingId);
+
+        var publicFloorsResp = await publicClient.GetAsync($"/api/public/societies/2/wings/{soc2WingId}/floors");
+        publicFloorsResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        using (var doc = JsonDocument.Parse(await publicFloorsResp.Content.ReadAsStringAsync()))
+        {
+            doc.RootElement.GetArrayLength().Should().Be(1);
+            doc.RootElement[0].GetProperty("floorId").GetInt32().Should().Be(soc2FloorId);
+        }
+
+        // Mappings with NULL FlatTypeId serialize cleanly without exceptions
+        var societyFlatsResp = await superClient.GetAsync("/api/padmin/societies/2/flats");
+        societyFlatsResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var societyFlats = await societyFlatsResp.Content.ReadFromJsonAsync<List<SocietyFlatConfigResponseDto>>();
+        societyFlats.Should().Contain(f => f.Id == nullableFlatConfigId && f.TypeId == null && f.TypeName == null && f.Code == "901-NT");
+
+        var publicFlatsResp = await publicClient.GetAsync($"/api/public/societies/2/wings/{soc2WingId}/floors/{soc2FloorId}/flats");
+        publicFlatsResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        using (var doc = JsonDocument.Parse(await publicFlatsResp.Content.ReadAsStringAsync()))
+        {
+            doc.RootElement.GetArrayLength().Should().Be(1);
+            doc.RootElement[0].GetProperty("societyWingFlatConfigId").GetInt32().Should().Be(nullableFlatConfigId);
+            doc.RootElement[0].GetProperty("flatNumber").GetString().Should().Be("901-NT");
+            doc.RootElement[0].TryGetProperty("flatTypeId", out _).Should().BeFalse(); // WhenWritingNull
+        }
     }
 }

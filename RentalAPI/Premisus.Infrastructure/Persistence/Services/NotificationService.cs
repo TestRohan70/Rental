@@ -1,4 +1,4 @@
-﻿using Premisus.Application.Common.Interfaces;
+using Premisus.Application.Common.Interfaces;
 using Premisus.Application.Common.Models;
 using Premisus.Application.Features.Authentication.DTOs;
 using Premisus.Application.Features.Authentication.Interfaces;
@@ -15,6 +15,7 @@ using Premisus.Application.Features.SocietyManagement.Interfaces;
 using Premisus.Application.Features.VisitorManagement.DTOs;
 using Premisus.Application.Features.VisitorManagement.Interfaces;
 using Microsoft.EntityFrameworkCore;
+using Premisus.Domain.Common;
 using Premisus.Domain.Constants;
 using Premisus.Domain.Entities;
 using Premisus.Infrastructure.Persistence;
@@ -244,7 +245,7 @@ namespace Premisus.Infrastructure.Persistence.Services
                         notification.Title,
                         notification.Message,
                         notification.IsRead,
-                        DateTime.SpecifyKind(notification.CreatedDate, DateTimeKind.Utc)));
+                        UtcDateTime.SpecifyUtc(notification.CreatedDate)));
             }
             catch (Exception ex)
             {

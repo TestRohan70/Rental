@@ -8,10 +8,12 @@ namespace Premisus.Infrastructure.Persistence.Configurations;
 public sealed class PmAccountConfiguration : IEntityTypeConfiguration<PmAccount>
 {
     private readonly bool _isNpgsql;
+    private readonly string _dateTimeColumnType;
 
-    public PmAccountConfiguration(bool isNpgsql)
+    public PmAccountConfiguration(bool isNpgsql, string dateTimeColumnType = "timestamp without time zone")
     {
         _isNpgsql = isNpgsql;
+        _dateTimeColumnType = dateTimeColumnType;
     }
 
     public void Configure(EntityTypeBuilder<PmAccount> entity)
@@ -20,6 +22,15 @@ public sealed class PmAccountConfiguration : IEntityTypeConfiguration<PmAccount>
 
         entity.HasKey(x => x.ID);
         entity.Property(x => x.ID).ValueGeneratedOnAdd();
+        entity.Property(x => x.SocName).HasMaxLength(200).IsRequired();
+        entity.Property(x => x.Code).HasMaxLength(50).IsRequired();
+        entity.Property(x => x.Email).HasMaxLength(150);
+        entity.Property(x => x.Phone).HasMaxLength(20);
+        entity.Property(x => x.IsActive).HasDefaultValue(true);
+        entity.Property(x => x.CreatedDate).HasColumnType(_dateTimeColumnType).HasDefaultValueSql("CURRENT_TIMESTAMP");
+        entity.Property(x => x.ModifiedDate).HasColumnType(_dateTimeColumnType);
+
+        entity.HasIndex(x => x.Code, "UX_Account_Code").IsUnique();
 
         if (!_isNpgsql)
         {

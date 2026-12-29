@@ -1,4 +1,4 @@
-﻿
+
 namespace Premisus.Domain.Entities;
 
 public class PmSocietyWingFlatConfig
@@ -11,7 +11,7 @@ public class PmSocietyWingFlatConfig
 
     public int FloorId { get; set; }
 
-    public int FlatTypeId { get; set; }
+    public int? FlatTypeId { get; set; }
 
     public int FlatID { get; set; }
 
@@ -25,7 +25,7 @@ public class PmSocietyWingFlatConfig
 
     public virtual FloorMaster Floor { get; set; } = null!;
 
-    public virtual FlatCategoryMaster FlatType { get; set; } = null!;
+    public virtual FlatCategoryMaster? FlatType { get; set; }
 
     public virtual PmFlatConfig? Flat { get; set; }
 }

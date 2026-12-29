@@ -2,6 +2,7 @@ using Premisus.Application.Common.Interfaces;
 using Premisus.Application.Features.ResidentManagement.Interfaces;
 using Premisus.Application.Features.SecurityManagement.DTOs;
 using Premisus.Application.Features.SecurityManagement.Interfaces;
+using Premisus.Domain.Common;
 using Premisus.Domain.Constants;
 using Premisus.Domain.Entities;
 using System;
@@ -109,7 +110,7 @@ public sealed class SecurityStaffService : ISecurityStaffService
             Email = u.Email,
             Role = "Security",
             IsActive = u.IsActive,
-            CreatedDate = u.CreatedDate
+            CreatedDate = UtcDateTime.SpecifyUtc(u.CreatedDate)
         }).ToList();
     }
 }

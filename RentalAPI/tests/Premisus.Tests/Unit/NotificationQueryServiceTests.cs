@@ -11,6 +11,8 @@ public class NotificationQueryServiceTests
 {
     private sealed class FakeNotificationQueryRepository : INotificationQueryRepository
     {
+        public Task<bool> IsUserActiveAsync(int userId, CancellationToken cancellationToken = default) => Task.FromResult(true);
+
         public readonly List<NotificationItemDto> Store = new();
         public int? LastRequestedTake { get; private set; }
 

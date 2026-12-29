@@ -6,6 +6,13 @@ namespace Premisus.Infrastructure.Persistence.Configurations;
 
 public sealed class PmFlatConfigConfiguration : IEntityTypeConfiguration<PmFlatConfig>
 {
+    private readonly string _dateTimeColumnType;
+
+    public PmFlatConfigConfiguration(string dateTimeColumnType = "timestamp without time zone")
+    {
+        _dateTimeColumnType = dateTimeColumnType;
+    }
+
     public void Configure(EntityTypeBuilder<PmFlatConfig> entity)
     {
         entity.ToTable("pmFlatConfig");
@@ -27,7 +34,11 @@ public sealed class PmFlatConfigConfiguration : IEntityTypeConfiguration<PmFlatC
             .HasDefaultValue(true);
 
         entity.Property(e => e.CreatedDate)
+            .HasColumnType(_dateTimeColumnType)
             .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+        entity.Property(e => e.ModifiedDate)
+            .HasColumnType(_dateTimeColumnType);
 
         entity.HasOne(e => e.FlatType)
             .WithMany()

@@ -17,6 +17,9 @@ public sealed class NotificationQueryRepository : INotificationQueryRepository
         _context = context;
     }
 
+    public Task<bool> IsUserActiveAsync(int userId, CancellationToken cancellationToken = default) =>
+        _context.SysmUsers.AnyAsync(user => user.Id == userId && user.IsActive, cancellationToken);
+
     public async Task<IReadOnlyList<NotificationItemDto>> GetLatestForUserAsync(
         int userId,
         int take,

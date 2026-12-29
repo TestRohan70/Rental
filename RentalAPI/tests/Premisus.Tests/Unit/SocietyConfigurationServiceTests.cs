@@ -56,6 +56,9 @@ public class SocietyConfigurationServiceTests
         public Task<List<SocietyFlatConfigResponseDto>> GetSocietyFlatsAsync(int societyId, CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<SocietyFlatConfigResponseDto>());
 
+        public Task<List<FlatCategoryDto>> GetFlatCategoriesAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(new List<FlatCategoryDto>());
+
         public Task<List<WingResponseDto>> GetActiveWingsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult(new List<WingResponseDto>());
 

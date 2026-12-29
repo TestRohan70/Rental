@@ -198,6 +198,12 @@ public class VisitorRepository : IVisitorRepository
     public Task AddVisitorVisitAsync(VisitorVisit visit, CancellationToken cancellationToken = default) =>
         _context.VisitorVisits.AddAsync(visit, cancellationToken).AsTask();
 
+    public Task<bool> HasPhotoAsync(string storedPath, int? residentId, int? societyId, CancellationToken cancellationToken) =>
+        _context.VisitorRequests.AnyAsync(r =>
+            r.VisitorPhotoUrl == storedPath &&
+            (!residentId.HasValue || r.ResidentId == residentId.Value) &&
+            (!societyId.HasValue || r.SocietyId == societyId.Value), cancellationToken);
+
     public Task<List<VisitorRequest>> GetResidentRequestsWithDetailsAsync(
         int residentId,
         CancellationToken cancellationToken = default) =>

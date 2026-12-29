@@ -67,14 +67,14 @@ public partial class AppDbContext : DbContext
             : "datetime";
 
         modelBuilder.ApplyConfiguration(new RoleConfiguration());
-        modelBuilder.ApplyConfiguration(new PmFlatConfigConfiguration());
-        modelBuilder.ApplyConfiguration(new SocietySecurityMappingConfiguration());
-        modelBuilder.ApplyConfiguration(new SysmUserConfiguration());
+        modelBuilder.ApplyConfiguration(new PmFlatConfigConfiguration(dateTimeColumnType));
+        modelBuilder.ApplyConfiguration(new SocietySecurityMappingConfiguration(dateTimeColumnType));
+        modelBuilder.ApplyConfiguration(new SysmUserConfiguration(dateTimeColumnType));
         modelBuilder.ApplyConfiguration(new ResidentConfiguration(dateTimeColumnType));
-        modelBuilder.ApplyConfiguration(new SocietyUserMappingConfiguration());
-        modelBuilder.ApplyConfiguration(new ResidentFlatMappingConfiguration());
+        modelBuilder.ApplyConfiguration(new SocietyUserMappingConfiguration(dateTimeColumnType));
+        modelBuilder.ApplyConfiguration(new ResidentFlatMappingConfiguration(dateTimeColumnType));
         modelBuilder.ApplyConfiguration(new NotificationConfiguration(dateTimeColumnType));
-        modelBuilder.ApplyConfiguration(new PmAdminAccountConfiguration());
+        modelBuilder.ApplyConfiguration(new PmAdminAccountConfiguration(dateTimeColumnType));
         modelBuilder.ApplyConfiguration(new VisitorRequestConfiguration(dateTimeColumnType));
         modelBuilder.ApplyConfiguration(new VisitorStatusConfiguration());
         modelBuilder.ApplyConfiguration(new VisitorVisitConfiguration(dateTimeColumnType));
@@ -85,7 +85,7 @@ public partial class AppDbContext : DbContext
         modelBuilder.ApplyConfiguration(new FlatCategoryMasterConfiguration());
         modelBuilder.ApplyConfiguration(new PmWingFloorConfigConfiguration());
         modelBuilder.ApplyConfiguration(new PmSocietyWingFlatConfigConfiguration());
-        modelBuilder.ApplyConfiguration(new PmAccountConfiguration(isNpgsql));
+        modelBuilder.ApplyConfiguration(new PmAccountConfiguration(isNpgsql, dateTimeColumnType));
 
         OnModelCreatingPartial(modelBuilder);
     }

@@ -6,7 +6,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using Premisus.Application.Common.Models;
+using Premisus.Domain.Common;
 using Premisus.Domain.Exceptions;
 using Premisus.Infrastructure.Options;
 using Premisus.Infrastructure.Storage;
@@ -158,5 +160,92 @@ public class SecurityAndErrorHandlingTests
                 Directory.Delete(contentRoot, recursive: true);
             }
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GlobalExceptionHandler_MapsPostgres23505UniqueViolationTo409WithoutLeakingSql(bool nestedInnerException)
+    {
+        var handler = new GlobalExceptionHandler(NullLogger<GlobalExceptionHandler>.Instance);
+        var context = new DefaultHttpContext();
+        context.TraceIdentifier = "corr-unique-conflict";
+        context.Response.Body = new MemoryStream();
+
+        var pgEx = new PostgresException(
+            "duplicate key value violates unique constraint \"UX_Account_Code\" in table \"PmAccount\"",
+            "ERROR",
+            "ERROR",
+            PostgresErrorCodes.UniqueViolation);
+
+        Exception inner = nestedInnerException ? new InvalidOperationException("wrapper", pgEx) : pgEx;
+        var dbEx = new DbUpdateException("An error occurred while saving the entity changes.", inner);
+
+        var handled = await handler.TryHandleAsync(context, dbEx, CancellationToken.None);
+
+        handled.Should().BeTrue();
+        context.Response.StatusCode.Should().Be(409);
+
+        context.Response.Body.Position = 0;
+        var json = await new StreamReader(context.Response.Body).ReadToEndAsync();
+        json.Should().Contain("A record with the same unique value already exists.");
+        json.Should().Contain("corr-unique-conflict");
+        json.Should().NotContain("UX_Account_Code");
+        json.Should().NotContain("PmAccount");
+        json.Should().NotContain("23505");
+    }
+
+    [Fact]
+    public async Task GlobalExceptionHandler_MasksNonUniquePostgresDbUpdateExceptionAs500()
+    {
+        var handler = new GlobalExceptionHandler(NullLogger<GlobalExceptionHandler>.Instance);
+        var context = new DefaultHttpContext();
+        context.TraceIdentifier = "corr-23503";
+        context.Response.Body = new MemoryStream();
+
+        var pgEx = new PostgresException(
+            "insert or update on table \"VisitorRequest\" violates foreign key constraint \"FK_VisitorRequest_Society\"",
+            "ERROR",
+            "ERROR",
+            PostgresErrorCodes.ForeignKeyViolation);
+
+        var dbEx = new DbUpdateException("FK error", pgEx);
+
+        var handled = await handler.TryHandleAsync(context, dbEx, CancellationToken.None);
+
+        handled.Should().BeTrue();
+        context.Response.StatusCode.Should().Be(500);
+
+        context.Response.Body.Position = 0;
+        var json = await new StreamReader(context.Response.Body).ReadToEndAsync();
+        json.Should().Contain("corr-23503");
+        json.Should().NotContain("FK_VisitorRequest_Society");
+    }
+
+    [Fact]
+    public void UtcDateTime_NormalizesUnspecifiedAndLocalWithoutShiftingClockTime_AndSerializesWithZ()
+    {
+        var unspecified = new DateTime(2026, 12, 28, 14, 30, 0, DateTimeKind.Unspecified);
+        var local = new DateTime(2026, 12, 28, 14, 30, 0, DateTimeKind.Local);
+        var utc = new DateTime(2026, 12, 28, 14, 30, 0, DateTimeKind.Utc);
+        DateTime? nullableNull = null;
+        DateTime? nullableUnspecified = unspecified;
+
+        var fromUnspecified = UtcDateTime.SpecifyUtc(unspecified);
+        var fromLocal = UtcDateTime.SpecifyUtc(local);
+        var fromUtc = UtcDateTime.SpecifyUtc(utc);
+
+        fromUnspecified.Kind.Should().Be(DateTimeKind.Utc);
+        fromUnspecified.Should().Be(utc);
+        fromLocal.Kind.Should().Be(DateTimeKind.Utc);
+        fromLocal.Hour.Should().Be(14);
+        fromLocal.Minute.Should().Be(30);
+        fromUtc.Should().Be(utc);
+
+        UtcDateTime.SpecifyUtc(nullableNull).Should().BeNull();
+        UtcDateTime.SpecifyUtc(nullableUnspecified)!.Value.Kind.Should().Be(DateTimeKind.Utc);
+
+        var json = JsonSerializer.Serialize(new { createdDate = fromUnspecified });
+        json.Should().Contain("2026-12-28T14:30:00Z");
     }
 }

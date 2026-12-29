@@ -26,6 +26,9 @@ public sealed class SocietyConfigurationService : ISocietyConfigurationService
         _unitOfWork = unitOfWork;
     }
 
+    public Task<List<FlatCategoryDto>> GetFlatCategoriesAsync(CancellationToken cancellationToken = default) =>
+        _repository.GetFlatCategoriesAsync(cancellationToken);
+
     public Task<List<WingResponseDto>> GetActiveWingsAsync(CancellationToken cancellationToken = default) =>
         _repository.GetActiveWingsAsync(cancellationToken);
 
@@ -176,8 +179,8 @@ public sealed class SocietyConfigurationService : ISocietyConfigurationService
         return new FloorListDto
         {
             Id = floor.Id,
-            SocietyID = floor.SocietyID,
-            WingID = floor.WingID,
+            SocietyID = floor.SocietyID ?? dto.SocietyId,
+            WingID = floor.WingID ?? dto.WingId,
             Name = floor.Name,
             FloorNumber = floor.FloorNumber,
             IsActive = floor.IsActive

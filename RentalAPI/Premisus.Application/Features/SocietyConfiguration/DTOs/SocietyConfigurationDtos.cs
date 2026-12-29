@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 
 namespace Premisus.Application.Features.SocietyConfiguration.DTOs;
 
@@ -27,6 +27,8 @@ public class CreateSocietyDto
 public class UpdateSocietyDto : CreateSocietyDto
 {
 }
+
+public sealed record FlatCategoryDto(int Id, string Type);
 
 public class WingResponseDto
 {
@@ -74,7 +76,7 @@ public class SocietyFlatConfigResponseDto
     public string FloorName { get; set; } = string.Empty;
     public int FloorNumber { get; set; }
     public string Code { get; set; } = string.Empty;
-    public int TypeId { get; set; }
+    public int? TypeId { get; set; }
     public string? TypeName { get; set; }
     public bool IsActive { get; set; }
 }

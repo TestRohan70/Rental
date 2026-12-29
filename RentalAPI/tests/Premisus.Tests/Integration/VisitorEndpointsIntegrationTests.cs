@@ -1,4 +1,7 @@
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Premisus.Infrastructure.Persistence;
 using Premisus.Application.Features.VisitorManagement.DTOs;
 using Premisus.Domain.Constants;
 using System.Net;
@@ -28,6 +31,34 @@ public class VisitorEndpointsIntegrationTests : IClassFixture<PremisusWebApplica
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         }
         return client;
+    }
+
+    [Fact]
+    public async Task PlannedPass_RejectsExpiredOtpWrongTenantAndUnverifiedEntry()
+    {
+        using var resident = CreateClient(_factory.IssueToken(6, AppRoles.Resident, 1, 3));
+        using var gate = CreateClient(_factory.IssueToken(4, AppRoles.Security, 1, 4));
+        using var otherGate = CreateClient(_factory.IssueToken(5, AppRoles.Security, 2, 4));
+        var response = await resident.PostAsJsonAsync("/api/Visitor/planned",
+            new CreatePlannedVisitorRequestDto { VisitorName = "Expiry Test" });
+        response.EnsureSuccessStatusCode();
+        var pass = (await response.Content.ReadFromJsonAsync<PlannedVisitorResponseDto>())!;
+        var id = pass.VisitorRequestId;
+        var otp = new VerifyOtpDto { VisitorRequestId = id, Otp = pass.Otp };
+        var path = $"/api/Visitor/{id}";
+
+        (await otherGate.PostAsJsonAsync("/api/Visitor/verify-otp", otp)).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await otherGate.PostAsJsonAsync($"{path}/check-in", new CheckInDto())).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await gate.PostAsJsonAsync($"{path}/check-in", new CheckInDto())).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await gate.PostAsJsonAsync($"{path}/check-out", new CheckOutDto())).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var request = await db.VisitorRequests.SingleAsync(r => r.Id == id);
+        request.OTPExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+        await db.SaveChangesAsync();
+        (await gate.PostAsJsonAsync("/api/Visitor/verify-otp", otp)).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await db.VisitorVisits.AnyAsync(v => v.VisitorRequestId == id)).Should().BeFalse();
     }
 
     [Fact]
@@ -80,6 +111,8 @@ public class VisitorEndpointsIntegrationTests : IClassFixture<PremisusWebApplica
         var checkIn = await checkInResp.Content.ReadFromJsonAsync<VisitorVisitResponseDto>();
         checkIn!.StatusCode.Should().Be(VisitorStatusConstants.CheckedIn);
 
+        (await securityClient.PostAsJsonAsync($"/api/Visitor/{created.VisitorRequestId}/check-in",
+            new CheckInDto())).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         var inside = await securityClient.GetFromJsonAsync<List<VisitorRequestResponseDto>>("/api/Visitor/inside");
         inside!.Should().Contain(v => v.Id == created.VisitorRequestId);
 
@@ -88,6 +121,14 @@ public class VisitorEndpointsIntegrationTests : IClassFixture<PremisusWebApplica
         checkOutResp.StatusCode.Should().Be(HttpStatusCode.OK);
         var checkOut = await checkOutResp.Content.ReadFromJsonAsync<VisitorVisitResponseDto>();
         checkOut!.StatusCode.Should().Be(VisitorStatusConstants.CheckedOut);
+
+        (await securityClient.PostAsJsonAsync($"/api/Visitor/{created.VisitorRequestId}/check-out",
+            new CheckOutDto())).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var visit = await db.VisitorVisits.SingleAsync(v => v.VisitorRequestId == created.VisitorRequestId);
+        visit.CheckInDateTime.Should().NotBeNull();
+        visit.CheckOutDateTime.Should().BeOnOrAfter(visit.CheckInDateTime!.Value);
 
         var history = await securityClient.GetFromJsonAsync<List<VisitorRequestResponseDto>>("/api/Visitor/society/history?status=CHECKED_OUT&visitType=PLANNED");
         history!.Should().Contain(v => v.Id == created.VisitorRequestId);
@@ -135,6 +176,14 @@ public class VisitorEndpointsIntegrationTests : IClassFixture<PremisusWebApplica
             spoofResp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         }
 
+        using (var emptyForm = new MultipartFormDataContent())
+        {
+            emptyForm.Add(new StringContent("Empty upload"), "VisitorName");
+            emptyForm.Add(new StringContent("1"), "SocietyWingFlatConfigId");
+            emptyForm.Add(new ByteArrayContent(Array.Empty<byte>()), "VisitorPhoto", "empty.png");
+            (await securityClient.PostAsync("/api/Visitor/unplanned", emptyForm)).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        }
+
         // 3. Valid PNG header upload creates unplanned request and returns signed photo URL
         var validPngHeader = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D };
         VisitorRequestResponseDto createdUnplanned;
@@ -161,6 +210,16 @@ public class VisitorEndpointsIntegrationTests : IClassFixture<PremisusWebApplica
         var signedPhotoResp = await anonClient.GetAsync(createdUnplanned.VisitorPhotoUrl);
         signedPhotoResp.StatusCode.Should().Be(HttpStatusCode.OK);
         signedPhotoResp.Content.Headers.ContentType!.MediaType.Should().Be("image/png");
+
+        var unsigned = createdUnplanned.VisitorPhotoUrl!.Split('?')[0];
+        (await anonClient.GetAsync(unsigned)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        (await resident1Client.GetAsync(unsigned)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await securityClient.GetAsync(unsigned)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await resident2Client.GetAsync(unsigned)).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await resident2Client.GetAsync(createdUnplanned.VisitorPhotoUrl)).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        using var otherSecurity = CreateClient(_factory.IssueToken(5, AppRoles.Security, societyId: 2, roleId: 4));
+        (await otherSecurity.GetAsync(unsigned)).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await securityClient.GetAsync(createdUnplanned.VisitorPhotoUrl + "tamper")).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
 
         var tamperedResp = await anonClient.GetAsync(createdUnplanned.VisitorPhotoUrl + "tamper");
         tamperedResp.StatusCode.Should().Be(HttpStatusCode.Unauthorized);

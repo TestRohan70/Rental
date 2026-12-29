@@ -25,6 +25,23 @@ public sealed class VisitorQueryService : IVisitorQueryService
         _photoUrlSigner = photoUrlSigner;
     }
 
+    public async Task<bool> CanReadPhotoAsync(int userId, string fileName, CancellationToken cancellationToken)
+    {
+        var user = await _repository.GetActiveUserWithRoleAsync(userId, cancellationToken);
+        if (user == null) return false;
+
+        var path = $"/uploads/visitors/{fileName}";
+        if (string.Equals(user.RoleNavigation?.Code ?? user.Role, AppRoles.Resident, StringComparison.OrdinalIgnoreCase))
+        {
+            var resident = await VisitorRequestMapper.GetApprovedResidentBySysmUserIdAsync(_repository, userId, cancellationToken);
+            return await _repository.HasPhotoAsync(path, resident.Id, null, cancellationToken);
+        }
+
+        var scope = await VisitorRequestMapper.DeriveMonitoringScopeAsync(_repository, userId, cancellationToken);
+        if (!scope.IsGlobal && !scope.SocietyId.HasValue) return false;
+        return await _repository.HasPhotoAsync(path, null, scope.SocietyId, cancellationToken);
+    }
+
     public async Task<List<VisitorRequestResponseDto>> GetResidentRequestsAsync(
         int currentUserId,
         CancellationToken cancellationToken = default)

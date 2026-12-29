@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Premisus.Application;
@@ -833,6 +834,126 @@ public class ArchitectureBoundaryTests
                 var paramTypes = action.GetParameters().Select(p => p.ParameterType);
                 paramTypes.Should().NotContain(t => sensitiveEntities.Contains(t),
                     $"{controller.Name}.{action.Name} must bind DTOs, never raw EF entities");
+            }
+        }
+    }
+
+    [Fact]
+    public void EfCoreNpgsqlModel_MatchesPhase7EPostgreSqlSchemaAlignment()
+    {
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseNpgsql("Host=localhost;Database=model_inspection_only;Username=u;Password=p")
+            .Options;
+
+        using var db = new AppDbContext(options);
+        var model = db.Model;
+
+        var floor = model.FindEntityType(typeof(FloorMaster))!;
+        floor.FindProperty(nameof(FloorMaster.SocietyID))!.IsNullable.Should().BeTrue();
+        floor.FindProperty(nameof(FloorMaster.WingID))!.IsNullable.Should().BeTrue();
+
+        var swfc = model.FindEntityType(typeof(PmSocietyWingFlatConfig))!;
+        swfc.FindProperty(nameof(PmSocietyWingFlatConfig.FlatTypeId))!.IsNullable.Should().BeTrue();
+        swfc.GetForeignKeys().Should().OnlyContain(fk => fk.DeleteBehavior == DeleteBehavior.Restrict);
+        swfc.GetIndexes().Should().Contain(idx => idx.IsUnique && idx.GetDatabaseName() == "UQ_SocietyWingFlatConfig");
+
+        var vr = model.FindEntityType(typeof(VisitorRequest))!;
+        vr.FindProperty(nameof(VisitorRequest.VisitType))!.GetMaxLength().Should().Be(30);
+        vr.FindProperty(nameof(VisitorRequest.Wing))!.GetMaxLength().Should().Be(100);
+
+        var pmAccount = model.FindEntityType(typeof(PmAccount))!;
+        pmAccount.FindProperty(nameof(PmAccount.SocName))!.GetMaxLength().Should().Be(200);
+        pmAccount.FindProperty(nameof(PmAccount.SocName))!.IsNullable.Should().BeFalse();
+        pmAccount.FindProperty(nameof(PmAccount.Code))!.GetMaxLength().Should().Be(50);
+        pmAccount.FindProperty(nameof(PmAccount.Code))!.IsNullable.Should().BeFalse();
+        pmAccount.FindProperty(nameof(PmAccount.Email))!.GetMaxLength().Should().Be(150);
+        pmAccount.FindProperty(nameof(PmAccount.Phone))!.GetMaxLength().Should().Be(20);
+        pmAccount.GetIndexes().Should().Contain(idx => idx.IsUnique && idx.GetDatabaseName() == "UX_Account_Code");
+
+        var pmAdmin = model.FindEntityType(typeof(PmAdminAccount))!;
+        pmAdmin.GetForeignKeys().Should().Contain(fk =>
+            fk.PrincipalEntityType.ClrType == typeof(PmAccount) &&
+            fk.DeleteBehavior == DeleteBehavior.Restrict);
+
+        var sysmUser = model.FindEntityType(typeof(SysmUser))!;
+        sysmUser.GetForeignKeys().Should().Contain(fk =>
+            fk.PrincipalEntityType.ClrType == typeof(PmAdminAccount) &&
+            fk.DeleteBehavior == DeleteBehavior.Restrict);
+        sysmUser.GetIndexes().Should().Contain(idx =>
+            idx.IsUnique &&
+            idx.GetDatabaseName() == "UX_SysmUser_AdminID" &&
+            idx.GetFilter() == "\"AdminID\" IS NOT NULL");
+
+        var timestampEntities = new[]
+        {
+            typeof(PmAccount),
+            typeof(PmAdminAccount),
+            typeof(PmFlatConfig),
+            typeof(Resident),
+            typeof(ResidentFlatMapping),
+            typeof(Notification),
+            typeof(SocietySecurityMapping),
+            typeof(SocietyUserMapping),
+            typeof(SysmUser),
+            typeof(VisitorRequest),
+            typeof(VisitorVisit)
+        };
+
+        foreach (var entityTypeClr in timestampEntities)
+        {
+            var entityType = model.FindEntityType(entityTypeClr)!;
+            var dateProps = entityType.GetProperties()
+                .Where(p => p.ClrType == typeof(DateTime) || p.ClrType == typeof(DateTime?))
+                .ToList();
+
+            dateProps.Should().NotBeEmpty();
+            foreach (var prop in dateProps)
+            {
+                prop.GetColumnType().Should().Be("timestamp without time zone",
+                    $"{entityTypeClr.Name}.{prop.Name} must map to PostgreSQL timestamp without time zone");
+            }
+        }
+    }
+
+    [Fact]
+    public void PostgresTestFoundation_MustNotHardcodeCredentialsOrFallbackToAppSettings()
+    {
+        var testsProjectDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", ".."));
+        var pgFolders = new[]
+        {
+            Path.Combine(testsProjectDir, "Fixtures", "Postgres"),
+            Path.Combine(testsProjectDir, "PostgresIntegration")
+        };
+
+        var csFiles = pgFolders
+            .Where(Directory.Exists)
+            .SelectMany(dir => Directory.GetFiles(dir, "*.cs", SearchOption.AllDirectories))
+            .ToList();
+
+        csFiles.Should().NotBeEmpty();
+
+        var forbiddenLiterals = new[]
+        {
+            "Password=",
+            "Pwd=",
+            ".supabase.",
+            "Premisus@360",
+            "Database=Premisus306;",
+            "Database=Premisus306\"",
+            "appsettings.json",
+            "appsettings.Development.json",
+            "EnsureCreated(",
+            "EnsureDeleted(",
+            "TRUNCATE TABLE"
+        };
+
+        foreach (var file in csFiles)
+        {
+            var content = File.ReadAllText(file);
+            foreach (var forbidden in forbiddenLiterals)
+            {
+                content.Should().NotContain(forbidden,
+                    $"{Path.GetFileName(file)} must never contain hardcoded credentials, fallback config, or destructive DB operations ('{forbidden}')");
             }
         }
     }

@@ -52,7 +52,7 @@ public sealed class PublicSocietyQueryRepository : IPublicSocietyQueryRepository
         return await _context.FloorMasters
             .AsNoTracking()
             .Where(c => c.SocietyID == societyId && c.WingID == wingId && c.IsActive)
-            .Select(c => new PublicFloorDto(c.Id, c.Name, c.SocietyID))
+            .Select(c => new PublicFloorDto(c.Id, c.Name, c.SocietyID ?? societyId))
             .ToListAsync(cancellationToken);
     }
 

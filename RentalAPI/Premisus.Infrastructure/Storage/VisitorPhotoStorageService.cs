@@ -28,9 +28,14 @@ public sealed class VisitorPhotoStorageService : IPhotoStorageService
 
     public async Task<string?> SaveAsync(FileUploadPayload? file, CancellationToken cancellationToken = default)
     {
-        if (file is null || file.Length == 0)
+        if (file is null)
         {
             return null;
+        }
+
+        if (file.Length <= 0)
+        {
+            throw new InvalidOperationException("Visitor photo must not be empty.");
         }
 
         if (file.Length > MaxFileSizeBytes)

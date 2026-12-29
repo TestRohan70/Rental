@@ -11,6 +11,8 @@ namespace Premisus.Application.Features.SocietyConfiguration.Interfaces;
 /// </summary>
 public interface ISocietyConfigurationService
 {
+    Task<List<FlatCategoryDto>> GetFlatCategoriesAsync(CancellationToken cancellationToken = default);
+
     Task<List<WingResponseDto>> GetActiveWingsAsync(CancellationToken cancellationToken = default);
     Task<List<FloorResponseDto>> GetActiveFloorsAsync(int societyId, int? wingId = null, CancellationToken cancellationToken = default);
     Task<List<FlatResponseDto>> GetActiveFlatsAsync(CancellationToken cancellationToken = default);

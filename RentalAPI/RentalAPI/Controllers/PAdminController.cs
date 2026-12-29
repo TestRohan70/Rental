@@ -27,6 +27,10 @@ public class PAdminController : ControllerBase
         _societyAdminProvisioningService = societyAdminProvisioningService;
     }
 
+    [HttpGet("masters/flat-categories")]
+    public async Task<IActionResult> GetFlatCategories(CancellationToken cancellationToken) =>
+        Ok(await _configurationService.GetFlatCategoriesAsync(cancellationToken));
+
     [HttpGet("masters/wings")]
     public async Task<IActionResult> GetWings(CancellationToken cancellationToken)
     {

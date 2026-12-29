@@ -20,7 +20,7 @@ public sealed class ResidentConfiguration : IEntityTypeConfiguration<Resident>
         entity.Property(e => e.Id).HasColumnName("Id");
         entity.Property(e => e.Address).HasMaxLength(500);
         entity.Property(e => e.CreatedDate).HasColumnType(_dateTimeColumnType);
-        entity.Property(e => e.Name).HasMaxLength(200);
+        entity.Property(e => e.Name).HasMaxLength(200).IsRequired();
         entity.Property(e => e.Status).HasMaxLength(20).HasDefaultValue("Pending");
         entity.Property(e => e.UpdatedDate).HasColumnType(_dateTimeColumnType);
 

@@ -14,6 +14,8 @@ public sealed record VisitorMonitoringScope(bool IsGlobal, int? SocietyId);
 /// </summary>
 public interface IVisitorRepository
 {
+    Task<bool> HasPhotoAsync(string storedPath, int? residentId, int? societyId, CancellationToken cancellationToken);
+
     Task<VisitorStatus?> GetStatusByCodeAsync(string normalizedCode, CancellationToken cancellationToken = default);
     Task<Resident?> GetResidentBySysmUserIdAsync(int sysmUserId, CancellationToken cancellationToken = default);
     Task<SysmUser?> GetActiveUserWithRoleAsync(int sysmUserId, CancellationToken cancellationToken = default);

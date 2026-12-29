@@ -7,6 +7,8 @@ namespace Premisus.Application.Features.NotificationManagement.Interfaces;
 
 public interface INotificationQueryRepository
 {
+    Task<bool> IsUserActiveAsync(int userId, CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<NotificationItemDto>> GetLatestForUserAsync(
         int userId,
         int take,

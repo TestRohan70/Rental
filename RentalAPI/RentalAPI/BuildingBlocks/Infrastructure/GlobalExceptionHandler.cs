@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using Premisus.Domain.Exceptions;
 using System;
 using System.Collections.Generic;
@@ -49,6 +50,10 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
                 "Invalid Operation",
                 exception.Message),
             NotSupportedException => (StatusCodes.Status501NotImplemented, "Not Supported", exception.Message),
+            DbUpdateException dbEx when IsUniqueConstraintViolation(dbEx) => (
+                StatusCodes.Status409Conflict,
+                "Conflict",
+                "A record with the same unique value already exists."),
             DbUpdateException => (
                 StatusCodes.Status500InternalServerError,
                 "Database Error",
@@ -83,5 +88,19 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
         httpContext.Response.StatusCode = statusCode;
         await httpContext.Response.WriteAsJsonAsync(problem, cancellationToken);
         return true;
+    }
+
+    private static bool IsUniqueConstraintViolation(DbUpdateException exception)
+    {
+        for (Exception? current = exception.InnerException; current is not null; current = current.InnerException)
+        {
+            if (current is PostgresException pgEx &&
+                string.Equals(pgEx.SqlState, PostgresErrorCodes.UniqueViolation, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

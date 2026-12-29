@@ -19,6 +19,19 @@ namespace Premisus.UnitTests;
 [Trait("Category", "Unit")]
 public class ResidentAndSecurityServicesTests
 {
+    private sealed class FakeCurrentUser : ICurrentUser
+    {
+        public int? UserId { get; set; } = 99;
+        public string? UserName { get; set; } = "admin";
+        public string? Email { get; set; } = "admin@test.local";
+        public string? Role { get; set; } = AppRoles.SocietyAdmin;
+        public int? RoleId { get; set; } = 2;
+        public bool IsAuthenticated => UserId.HasValue;
+
+        public int GetRequiredUserId() =>
+            UserId ?? throw new UnauthorizedAccessException("User ID claim is missing.");
+    }
+
     private sealed class FakeUnitOfWork : IUnitOfWork
     {
         public int SaveChangesCount { get; private set; }
@@ -447,20 +460,25 @@ public class ResidentAndSecurityServicesTests
             }
         });
         var uow = new FakeUnitOfWork();
-        var sut = new ResidentApprovalService(repo, uow);
+        var currentUser = new FakeCurrentUser { UserId = 777 };
+        var sut = new ResidentApprovalService(repo, uow, currentUser);
 
         (await sut.GetPendingResidentsAsync(1)).Should().ContainSingle();
         (await sut.GetApprovedResidentsAsync(1)).Should().ContainSingle();
 
         (await sut.ApproveResidentAsync(10, societyId: 2)).Should().BeFalse();
+        repo.Residents.Single().ApprovedBy.Should().BeNull();
         uow.SaveChangesCount.Should().Be(0);
 
         (await sut.ApproveResidentAsync(10, societyId: 1)).Should().BeTrue();
         repo.Residents.Single().Status.Should().Be("Approved");
+        repo.Residents.Single().ApprovedBy.Should().Be(777);
         uow.SaveChangesCount.Should().Be(1);
 
+        currentUser.UserId = 888;
         (await sut.RejectResidentAsync(10, societyId: 1)).Should().BeTrue();
         repo.Residents.Single().Status.Should().Be("Rejected");
+        repo.Residents.Single().ApprovedBy.Should().Be(888);
         uow.SaveChangesCount.Should().Be(2);
     }
 
@@ -560,5 +578,31 @@ public class ResidentAndSecurityServicesTests
 
         await FluentActions.Invoking(() => alertSut.CreateAsync(4, new CreateSocietyAlertDto()))
             .Should().ThrowAsync<NotSupportedException>();
+    }
+
+    [Fact]
+    public async Task ResidentApprovalService_RequiresAuthenticatedUser_AndNormalizesUtcTimestamps()
+    {
+        var repo = new FakeAdminRepository();
+        repo.Residents.Add(new Resident
+        {
+            Id = 55,
+            Name = "Unreviewed",
+            Status = "Pending",
+            ApprovedBy = null,
+            FlatMappings = new List<ResidentFlatMapping>
+            {
+                new() { IsActive = true, SocietyWingFlatConfig = new PmSocietyWingFlatConfig { SocietyId = 1 } }
+            }
+        });
+        var sut = new ResidentApprovalService(repo, new FakeUnitOfWork(), new FakeCurrentUser { UserId = null });
+
+        await FluentActions.Invoking(() => sut.ApproveResidentAsync(55, societyId: 1))
+            .Should().ThrowAsync<UnauthorizedAccessException>();
+        await FluentActions.Invoking(() => sut.RejectResidentAsync(55, societyId: 1))
+            .Should().ThrowAsync<UnauthorizedAccessException>();
+
+        repo.Residents.Single().Status.Should().Be("Pending");
+        repo.Residents.Single().ApprovedBy.Should().BeNull();
     }
 }

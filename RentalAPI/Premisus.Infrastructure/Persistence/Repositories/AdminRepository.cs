@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Premisus.Application.Features.ResidentManagement.DTOs;
 using Premisus.Application.Features.ResidentManagement.Interfaces;
+using Premisus.Domain.Common;
 using Premisus.Domain.Constants;
 using Premisus.Domain.Entities;
 using Premisus.Infrastructure.Persistence;
@@ -29,7 +30,7 @@ public class AdminRepository : IAdminRepository
 
     public async Task<List<PendingResidentDto>> GetPendingResidents(int societyId)
     {
-        return await _context.Residents
+        var items = await _context.Residents
             .Where(r => r.Status == "Pending" &&
                 (r.User == null || r.User.IsActive) &&
                 r.FlatMappings.Any(fm =>
@@ -52,11 +53,18 @@ public class AdminRepository : IAdminRepository
                 Status = r.Status
             })
             .ToListAsync();
+
+        foreach (var item in items)
+        {
+            item.CreatedDate = UtcDateTime.SpecifyUtc(item.CreatedDate);
+        }
+
+        return items;
     }
 
     public async Task<List<PendingResidentDto>> GetApprovedResidents(int societyId)
     {
-        return await _context.Residents
+        var items = await _context.Residents
             .Where(r => r.Status == "Approved" &&
                 (r.User == null || r.User.IsActive) &&
                 r.FlatMappings.Any(fm =>
@@ -79,6 +87,13 @@ public class AdminRepository : IAdminRepository
                 Status = r.Status
             })
             .ToListAsync();
+
+        foreach (var item in items)
+        {
+            item.CreatedDate = UtcDateTime.SpecifyUtc(item.CreatedDate);
+        }
+
+        return items;
     }
 
     public Task<Resident?> GetResidentForStatusUpdateAsync(

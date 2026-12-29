@@ -10,6 +10,8 @@ namespace Premisus.Application.Features.VisitorManagement.Interfaces;
 /// </summary>
 public interface IVisitorQueryService
 {
+    Task<bool> CanReadPhotoAsync(int userId, string fileName, CancellationToken cancellationToken);
+
     Task<List<VisitorRequestResponseDto>> GetResidentRequestsAsync(
         int currentUserId,
         CancellationToken cancellationToken = default);

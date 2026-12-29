@@ -1,6 +1,7 @@
 using Premisus.Application.Common.Interfaces;
 using Premisus.Application.Features.SocietyManagement.DTOs;
 using Premisus.Application.Features.SocietyManagement.Interfaces;
+using Premisus.Domain.Common;
 using Premisus.Domain.Constants;
 using Premisus.Domain.Entities;
 using System;
@@ -152,6 +153,6 @@ public class PmAdminAccountService : IPmAdminAccountService
         Phone = account.Phone,
         Username = account.Username,
         IsActive = account.IsActive,
-        CreatedDate = account.CreatedDate
+        CreatedDate = UtcDateTime.SpecifyUtc(account.CreatedDate)
     };
 }

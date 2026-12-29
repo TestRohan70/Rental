@@ -120,6 +120,16 @@ public class SecurityAndMultiTenantIntegrationTests : IClassFixture<PremisusWebA
 
         using var doc = System.Text.Json.JsonDocument.Parse(societyJson);
         var createdSocietyId = doc.RootElement.GetProperty("id").GetInt32();
+        var originalCode = doc.RootElement.GetProperty("code").GetString();
+        foreach (var name in new[] { "First edit", "Second edit" })
+        {
+            var edit = await superClient.PutAsJsonAsync($"/api/PmAccount/{createdSocietyId}",
+                new { socName = name, isActive = true, spcDtl = new[] { new { Name = "Test contact" } } });
+            edit.StatusCode.Should().Be(HttpStatusCode.OK);
+            var saved = await superClient.GetFromJsonAsync<JsonElement>($"/api/PmAccount/{createdSocietyId}");
+            saved.GetProperty("code").GetString().Should().Be(originalCode);
+            saved.GetProperty("socName").GetString().Should().Be(name);
+        }
 
         var createAdminResp = await superClient.PostAsJsonAsync("/api/PmAdminAccount", new
         {
@@ -257,6 +267,10 @@ public class SecurityAndMultiTenantIntegrationTests : IClassFixture<PremisusWebA
                 CreatedDate = new DateTime(2026, 12, 3, 11, 0, 0, DateTimeKind.Unspecified)
             };
 
+            // Notification access requires an active account for each token subject.
+            db.SysmUsers.AddRange(
+                new SysmUser { Id = 50, UserName = "notice50", Email = "notice50@test.local", Password = "unused", RoleId = 3, IsActive = true },
+                new SysmUser { Id = 51, UserName = "notice51", Email = "notice51@test.local", Password = "unused", RoleId = 3, IsActive = true });
             db.Notifications.AddRange(n1, n2, other);
             await db.SaveChangesAsync();
 

@@ -148,6 +148,8 @@ public class VisitorServicesUnitTests
 
     private sealed class FakeVisitorRepository : IVisitorRepository
     {
+        public Task<bool> HasPhotoAsync(string storedPath, int? residentId, int? societyId, CancellationToken cancellationToken) => Task.FromResult(false);
+
         public readonly Dictionary<string, VisitorStatus> Statuses = new(StringComparer.OrdinalIgnoreCase)
         {
             [VisitorStatusConstants.Pending] = new() { Id = 1, Code = VisitorStatusConstants.Pending, Name = "Pending" },

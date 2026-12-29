@@ -1,13 +1,13 @@
-﻿
+
 namespace Premisus.Domain.Entities;
 
 public class FloorMaster
 {
     public int Id { get; set; }
 
-    public int SocietyID { get; set; }
+    public int? SocietyID { get; set; }
 
-    public int WingID { get; set; }
+    public int? WingID { get; set; }
 
     public string? Code { get; set; } = null!;
 

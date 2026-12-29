@@ -17,15 +17,15 @@ public sealed class VisitorRequestConfiguration : IEntityTypeConfiguration<Visit
     {
         entity.ToTable("VisitorRequest");
         entity.HasKey(e => e.Id);
-        entity.Property(e => e.VisitorName).HasMaxLength(200);
+        entity.Property(e => e.VisitorName).HasMaxLength(200).IsRequired();
         entity.Property(e => e.VisitorPhone).HasMaxLength(20);
         entity.Property(e => e.Purpose).HasMaxLength(500);
-        entity.Property(e => e.Wing).HasMaxLength(50);
+        entity.Property(e => e.Wing).HasMaxLength(100);
         entity.Property(e => e.CreatedDate).HasColumnType(_dateTimeColumnType);
         entity.Property(e => e.RespondedDate).HasColumnType(_dateTimeColumnType);
         entity.Property(e => e.AcknowledgedDate).HasColumnType(_dateTimeColumnType);
         entity.Property(e => e.VisitorPhotoUrl).HasMaxLength(500);
-        entity.Property(e => e.VisitType).HasMaxLength(50);
+        entity.Property(e => e.VisitType).HasMaxLength(30);
         entity.Property(e => e.ExpectedArrivalDateTime).HasColumnType(_dateTimeColumnType);
         entity.Property(e => e.OTPHash).HasMaxLength(500);
         entity.Property(e => e.OTPExpiresAt).HasColumnType(_dateTimeColumnType);
