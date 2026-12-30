@@ -31,8 +31,12 @@ public class VisitorWorkflowTests
 
     private sealed class NoOpPhotoStorageService : IPhotoStorageService
     {
-        public Task<string?> SaveAsync(FileUploadPayload? file, CancellationToken cancellationToken = default) =>
-            Task.FromResult<string?>(null);
+        public int Saves { get; private set; }
+        public Task<string?> SaveAsync(FileUploadPayload? file, CancellationToken cancellationToken = default)
+        {
+            Saves++;
+            return Task.FromResult<string?>(null);
+        }
 
         public (Stream Stream, string ContentType)? OpenRead(string fileName) => null;
 
@@ -44,6 +48,24 @@ public class VisitorWorkflowTests
         public void LogInformation(string message, params object?[] args) { }
         public void LogWarning(Exception? exception, string message, params object?[] args) { }
         public void LogError(Exception? exception, string message, params object?[] args) { }
+    }
+
+    [Fact]
+    public async Task InvalidPhone_PreventsPhotoStorage()
+    {
+        await using var db = SeedDb();
+        var photos = new NoOpPhotoStorageService();
+        var workflow = new VisitorWorkflowService(new VisitorRepository(db), new EfUnitOfWork(db),
+            new PasswordHasherService(), photos, new NoOpNotificationService(), new NoOpAppLogger<VisitorWorkflowService>());
+        var dto = new CreateUnplannedVisitorRequestDto
+        {
+            VisitorName = "Visitor", VisitorPhone = new string('1', 21), SocietyWingFlatConfigId = 11
+        };
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => workflow.CreateUnplannedAsync(
+            201, dto, new FileUploadPayload(Stream.Null, "photo.png", "image/png", 1)));
+        Assert.Contains("phone", error.Message);
+        Assert.Equal(0, photos.Saves);
+        Assert.Empty(db.VisitorRequests);
     }
 
     private static AppDbContext SeedDb()

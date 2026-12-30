@@ -71,6 +71,7 @@ public class SecurityAndErrorHandlingTests
     [InlineData("duplicate entry detected")]
     [InlineData("Flat Type 2BHK is already mapped to this floor.")]
     [InlineData("This society already has an assigned Society Admin.")]
+    [InlineData("This society already has the maximum of 2 active Society Admins.")]
     public async Task GlobalExceptionHandler_MapsPAdminConflictMessagesTo409WithMessageExtension(string errorMessage)
     {
         var handler = new GlobalExceptionHandler(NullLogger<GlobalExceptionHandler>.Instance);

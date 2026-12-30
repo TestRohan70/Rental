@@ -75,10 +75,10 @@ public sealed class SocietyConfigurationService : ISocietyConfigurationService
         if (string.IsNullOrWhiteSpace(name))
             throw new InvalidOperationException("Wing Name is required.");
 
-        if (await _repository.WingCodeExistsAsync(code, null, cancellationToken))
+        if (await _repository.WingCodeExistsAsync(dto.SocietyID, code, null, cancellationToken))
             throw new InvalidOperationException("A wing with this code already exists.");
 
-        if (await _repository.ActiveWingNameExistsAsync(name, null, cancellationToken))
+        if (await _repository.ActiveWingNameExistsAsync(dto.SocietyID, name, null, cancellationToken))
             throw new InvalidOperationException("An active wing with this name already exists.");
 
         var wing = new WingMaster
@@ -116,10 +116,10 @@ public sealed class SocietyConfigurationService : ISocietyConfigurationService
         if (string.IsNullOrWhiteSpace(name))
             throw new InvalidOperationException("Wing Name is required.");
 
-        if (await _repository.WingCodeExistsAsync(code, id, cancellationToken))
+        if (await _repository.WingCodeExistsAsync(wing.SocietyID, code, id, cancellationToken))
             throw new InvalidOperationException("A wing with this code already exists.");
 
-        if (await _repository.ActiveWingNameExistsAsync(name, id, cancellationToken))
+        if (await _repository.ActiveWingNameExistsAsync(wing.SocietyID, name, id, cancellationToken))
             throw new InvalidOperationException("An active wing with this name already exists.");
 
         wing.Code = code;
@@ -278,13 +278,21 @@ public sealed class SocietyConfigurationService : ISocietyConfigurationService
                 if (existing.IsActive)
                     throw new InvalidOperationException("This society mapping already exists.");
 
+                var resolvedFlatNumber = !string.IsNullOrWhiteSpace(dto.FlatNumber)
+                    ? dto.FlatNumber.Trim()
+                    : (existing.FlatNumber?.Trim() ?? flatConfig?.FlatNumber?.Trim());
+
+                await EnsureUniqueActiveFlatNumberAsync(
+                    societyId, dto.WingId, dto.FloorId, resolvedFlatNumber, existing.Id, innerCt);
+
                 if (existing.FlatID <= 0 && flatConfig is not null)
                 {
                     existing.FlatID = flatConfig.Id;
-                    if (string.IsNullOrWhiteSpace(existing.FlatNumber))
-                    {
-                        existing.FlatNumber = flatConfig.FlatNumber;
-                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(resolvedFlatNumber))
+                {
+                    existing.FlatNumber = resolvedFlatNumber;
                 }
 
                 existing.IsActive = true;
@@ -297,7 +305,10 @@ public sealed class SocietyConfigurationService : ISocietyConfigurationService
 
                 var flatNumber = !string.IsNullOrWhiteSpace(dto.FlatNumber)
                     ? dto.FlatNumber.Trim()
-                    : flatConfig.FlatNumber;
+                    : flatConfig.FlatNumber?.Trim();
+
+                await EnsureUniqueActiveFlatNumberAsync(
+                    societyId, dto.WingId, dto.FloorId, flatNumber, excludeConfigId: null, innerCt);
 
                 savedConfig = new PmSocietyWingFlatConfig
                 {
@@ -399,8 +410,7 @@ public sealed class SocietyConfigurationService : ISocietyConfigurationService
         var flatTypeName = await _repository.GetFlatTypeNameAsync(typeId, cancellationToken)
             ?? throw new InvalidOperationException("Selected flat type does not exist.");
 
-        if (await _repository.ActiveFlatNumberExistsAsync(societyId, wingId, code, cancellationToken))
-            throw new InvalidOperationException($"Flat number '{code}' already exists.");
+        await EnsureUniqueActiveFlatNumberAsync(societyId, wingId, floorId, code, excludeConfigId: null, cancellationToken);
 
         // Wrap multi-entity flat creation and mapping insertion inside one transaction so partial failure cannot leave orphan flat configs.
         return await _unitOfWork.ExecuteInTransactionAsync(async innerCt =>
@@ -442,6 +452,26 @@ public sealed class SocietyConfigurationService : ISocietyConfigurationService
                 IsActive = flat.IsActive
             };
         }, cancellationToken);
+    }
+
+    private async Task EnsureUniqueActiveFlatNumberAsync(
+        int societyId,
+        int wingId,
+        int floorId,
+        string? flatNumber,
+        int? excludeConfigId,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(flatNumber))
+        {
+            return;
+        }
+
+        var trimmed = flatNumber.Trim();
+        if (await _repository.ActiveFlatNumberExistsAsync(societyId, wingId, floorId, trimmed, excludeConfigId, cancellationToken))
+        {
+            throw new InvalidOperationException($"Flat number '{trimmed}' already exists.");
+        }
     }
 
     private static FlatResponseDto MapConfigToFlatDto(PmSocietyWingFlatConfig config, string? flatTypeName)

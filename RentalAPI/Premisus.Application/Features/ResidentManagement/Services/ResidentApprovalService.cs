@@ -3,6 +3,7 @@ using Premisus.Application.Features.ResidentManagement.DTOs;
 using Premisus.Application.Features.ResidentManagement.Interfaces;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -13,6 +14,7 @@ namespace Premisus.Application.Features.ResidentManagement.Services;
 /// </summary>
 public sealed class ResidentApprovalService : IResidentApprovalService
 {
+    private readonly IResidentRepository _residents;
     private readonly IAdminRepository _adminRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICurrentUser _currentUser;
@@ -20,8 +22,10 @@ public sealed class ResidentApprovalService : IResidentApprovalService
     public ResidentApprovalService(
         IAdminRepository adminRepository,
         IUnitOfWork unitOfWork,
-        ICurrentUser currentUser)
+        ICurrentUser currentUser,
+        IResidentRepository residents)
     {
+        _residents = residents;
         _adminRepository = adminRepository;
         _unitOfWork = unitOfWork;
         _currentUser = currentUser;
@@ -47,17 +51,32 @@ public sealed class ResidentApprovalService : IResidentApprovalService
     {
         var adminUserId = _currentUser.GetRequiredUserId();
 
-        var resident = await _adminRepository.GetResidentForStatusUpdateAsync(residentId, societyId, cancellationToken);
-        if (resident is null)
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
-            return false;
-        }
+            var resident = await _adminRepository.GetResidentForStatusUpdateAsync(residentId, societyId, ct);
+            if (resident is null) return false;
 
-        resident.Status = status;
-        resident.ApprovedBy = adminUserId;
-        resident.UpdatedDate = DateTime.UtcNow;
+            if (status == "Approved" && resident.Status != "Approved")
+            {
+                var societyMappings = resident.FlatMappings
+                    .Where(m => m.IsActive && m.SocietyWingFlatConfig.SocietyId == societyId)
+                    .OrderBy(m => m.SocietyWingFlatConfigId)
+                    .ToList();
 
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-        return true;
+                foreach (var mapping in societyMappings)
+                {
+                    await _residents.LockFlatConfigForUpdateAsync(societyId, mapping.SocietyWingFlatConfigId, ct);
+                    var peers = await _residents.GetActiveApprovedFlatPeersForUpdateAsync(
+                        societyId, mapping.SocietyWingFlatConfigId, resident.Id, ct);
+                    ResidentPrimaryPolicy.ApplyOnActivation(mapping, peers);
+                }
+            }
+
+            resident.Status = status;
+            resident.ApprovedBy = adminUserId;
+            resident.UpdatedDate = DateTime.UtcNow;
+            await _unitOfWork.SaveChangesAsync(ct);
+            return true;
+        }, cancellationToken);
     }
 }

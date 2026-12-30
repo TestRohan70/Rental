@@ -50,7 +50,14 @@ public interface IVisitorQueryService
     Task<(ResidentLookupResponseDto? Data, string? ErrorMessage)> LookupResidentAsync(
         int currentUserId,
         string? wing,
-        int? flatNo,
+        string? flatNo,
+        CancellationToken cancellationToken = default);
+
+    Task<(ResidentLookupResponseDto? Data, string? ErrorMessage)> LookupResidentAsync(
+        int currentUserId,
+        string? wing,
+        string? flatNo,
+        int? floorId,
         CancellationToken cancellationToken = default);
 
     Task<(ResidentLookupResponseDto? Data, string? ErrorMessage)> LookupResidentByFlatConfigAsync(

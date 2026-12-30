@@ -45,8 +45,8 @@ public interface ISocietyConfigurationRepository
 
     Task<bool> ActiveWingExistsAsync(int wingId, CancellationToken cancellationToken = default);
     Task<bool> ActiveWingBelongsToSocietyAsync(int wingId, int societyId, CancellationToken cancellationToken = default);
-    Task<bool> WingCodeExistsAsync(string code, int? excludeWingId = null, CancellationToken cancellationToken = default);
-    Task<bool> ActiveWingNameExistsAsync(string name, int? excludeWingId = null, CancellationToken cancellationToken = default);
+    Task<bool> WingCodeExistsAsync(int societyId, string code, int? excludeWingId = null, CancellationToken cancellationToken = default);
+    Task<bool> ActiveWingNameExistsAsync(int societyId, string name, int? excludeWingId = null, CancellationToken cancellationToken = default);
     Task<WingMaster?> GetWingEntityByIdAsync(int id, CancellationToken cancellationToken = default);
     Task AddWingAsync(WingMaster wing, CancellationToken cancellationToken = default);
     Task<bool> WingHasActiveConfigsAsync(int wingId, CancellationToken cancellationToken = default);
@@ -57,7 +57,13 @@ public interface ISocietyConfigurationRepository
 
     Task<string?> GetFlatTypeNameAsync(int flatTypeId, CancellationToken cancellationToken = default);
     Task<PmFlatConfig?> GetActiveFlatConfigByIdAsync(int flatId, CancellationToken cancellationToken = default);
-    Task<bool> ActiveFlatNumberExistsAsync(int societyId, int wingId, string flatNumber, CancellationToken cancellationToken = default);
+    Task<bool> ActiveFlatNumberExistsAsync(
+        int societyId,
+        int wingId,
+        int floorId,
+        string flatNumber,
+        int? excludeConfigId = null,
+        CancellationToken cancellationToken = default);
     Task AddFlatConfigAsync(PmFlatConfig flatConfig, CancellationToken cancellationToken = default);
 
     Task<bool> HasActiveWingFlatMappingAsync(int societyId, int wingId, int floorId, int flatTypeId, CancellationToken cancellationToken = default);

@@ -27,6 +27,8 @@ public interface IVisitorRepository
     Task<PmSocietyWingFlatConfig?> GetActiveFlatConfigByHierarchyAsync(int societyId, int wingId, int floorId, int flatId, CancellationToken cancellationToken = default);
     Task<List<ResidentFlatMapping>> GetActiveApprovedResidentMappingsForConfigAsync(int configId, CancellationToken cancellationToken = default);
     Task<List<ResidentFlatMapping>> GetActiveApprovedResidentMappingsByUnitAsync(int societyId, string normalizedWing, string flatCode, CancellationToken cancellationToken = default);
+    Task<List<int>> GetActiveFlatConfigIdsByUnitAsync(int societyId, string normalizedWing, string flatCode, int? floorId = null, CancellationToken cancellationToken = default);
+    Task<List<ResidentFlatMapping>> GetActiveApprovedResidentMappingsByUnitAsync(int societyId, string normalizedWing, string flatCode, int? floorId, CancellationToken cancellationToken = default);
 
     Task AddVisitorRequestAsync(VisitorRequest request, CancellationToken cancellationToken = default);
     Task<VisitorRequest?> GetResidentOwnedRequestForUpdateAsync(int requestId, int residentId, CancellationToken cancellationToken = default);

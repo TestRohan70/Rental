@@ -44,10 +44,29 @@ namespace Premisus.Infrastructure.Persistence.Services
 
         public async Task CreateResidentRegistrationNotification(Resident resident)
         {
+            var societyIds = await _context.ResidentFlatMappings
+                .Where(m => m.ResidentId == resident.Id && m.IsActive &&
+                    m.SocietyWingFlatConfig.IsActive && m.SocietyWingFlatConfig.Society.IsActive)
+                .Select(m => m.SocietyWingFlatConfig.SocietyId)
+                .Distinct().Take(2).ToListAsync();
+
+            if (societyIds.Count != 1 || societyIds[0] <= 0)
+            {
+                _logger.LogWarning("Registration notification skipped: {Reason} active society",
+                    societyIds.Count == 0 ? "missing" : "ambiguous or invalid");
+                return;
+            }
+
+            var societyId = societyIds[0];
+            // AdminID is the provisioned account FK. General membership alone does not grant admin access.
             var admins = await _context.SysmUsers
-                .Include(u => u.RoleNavigation)
-                .Where(x => x.RoleNavigation != null &&
-                            (x.RoleNavigation.Code == AppRoles.SuperAdmin || x.RoleNavigation.Code == AppRoles.SocietyAdmin))
+                .Where(u => u.IsActive && u.RoleNavigation != null && u.RoleNavigation.IsActive &&
+                    (u.RoleNavigation.Code == AppRoles.SuperAdmin ||
+                     (u.RoleNavigation.Code == AppRoles.SocietyAdmin &&
+                      _context.PmAdminAccounts.Any(account => account.ID == u.AdminID &&
+                          account.IsActive && account.SocietyID == societyId))))
+                .Select(u => u.Id)
+                .Distinct()
                 .ToListAsync();
 
             if (!admins.Any())
@@ -57,7 +76,7 @@ namespace Premisus.Infrastructure.Persistence.Services
 
             var notifications = admins.Select(admin => new Notification
             {
-                UserId = admin.Id,
+                UserId = admin,
                 ResidentId = resident.Id,
                 Title = "New Resident Request",
                 Message = $"{resident.Name} requested approval.",
@@ -73,6 +92,9 @@ namespace Premisus.Infrastructure.Persistence.Services
                 await PushToUserAsync(notification);
             }
         }
+
+        private static string WingLabel(string? wing) =>
+            wing?.StartsWith("Wing ", StringComparison.OrdinalIgnoreCase) == true ? wing : $"Wing {wing}";
 
         public async Task CreateUnplannedVisitorNotification(VisitorRequest request)
         {
@@ -93,7 +115,7 @@ namespace Premisus.Infrastructure.Persistence.Services
                 UserId = resident.UserId.Value,
                 ResidentId = resident.Id,
                 Title = "New Visitor Request",
-                Message = $"Visitor {request.VisitorName} is waiting for your approval at the gate for Wing {request.Wing}, Flat {flatDisplay}.{purposePart}",
+                Message = $"Visitor {request.VisitorName} is waiting for your approval at the gate for {WingLabel(request.Wing)}, Flat {flatDisplay}.{purposePart}",
                 IsRead = false,
                 CreatedDate = DateTime.UtcNow
             };
@@ -117,7 +139,7 @@ namespace Premisus.Infrastructure.Persistence.Services
                 UserId = request.SecurityUserId.Value,
                 ResidentId = request.ResidentId,
                 Title = "Visitor Request Approved",
-                Message = $"Resident approved visitor {request.VisitorName} for Wing {request.Wing}, Flat {flatDisplay}. Ready for gate check-in.",
+                Message = $"Resident approved visitor {request.VisitorName} for {WingLabel(request.Wing)}, Flat {flatDisplay}. Ready for gate check-in.",
                 IsRead = false,
                 CreatedDate = DateTime.UtcNow
             };
@@ -141,7 +163,7 @@ namespace Premisus.Infrastructure.Persistence.Services
                 UserId = request.SecurityUserId.Value,
                 ResidentId = request.ResidentId,
                 Title = "Visitor Request Rejected",
-                Message = $"Resident rejected the visitor request for {request.VisitorName} (Wing {request.Wing}, Flat {flatDisplay}).",
+                Message = $"Resident rejected the visitor request for {request.VisitorName} ({WingLabel(request.Wing)}, Flat {flatDisplay}).",
                 IsRead = false,
                 CreatedDate = DateTime.UtcNow
             };

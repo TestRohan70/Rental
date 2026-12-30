@@ -5,6 +5,7 @@ using Premisus.Domain.Common;
 using Premisus.Domain.Entities;
 using Premisus.Infrastructure.Persistence;
 using System.Collections.Generic;
+using System;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -74,19 +75,71 @@ public class ResidentRepository : IResidentRepository
             .Select(c => new FlatConfigSummary(c.Id, c.SocietyId, c.WingId, c.FloorId, c.FlatID))
             .FirstOrDefaultAsync(cancellationToken);
 
-    public Task<bool> HasActiveNonRejectedOwnerForFlatAsync(int configId, CancellationToken cancellationToken = default) =>
-        _context.ResidentFlatMappings
+    public async Task<bool> HasApprovedPrimaryForUpdateAsync(
+        int societyId, int configId, CancellationToken cancellationToken = default)
+    {
+        await LockFlatConfigForUpdateAsync(societyId, configId, cancellationToken);
+
+        return await _context.ResidentFlatMappings.AnyAsync(m =>
+            m.SocietyWingFlatConfigId == configId && m.IsPrimary && m.IsActive &&
+            m.Resident.Status != null && m.Resident.Status.ToUpper() == "APPROVED" &&
+            (m.Resident.User == null || m.Resident.User.IsActive), cancellationToken);
+    }
+
+    public async Task LockFlatConfigForUpdateAsync(
+        int societyId, int configId, CancellationToken cancellationToken = default)
+    {
+        // Serialize competing approvals and succession on the flat, including when no primary exists yet.
+        if (_context.Database.IsRelational())
+        {
+            if (_context.Database.CurrentTransaction is null)
+                throw new InvalidOperationException("Flat primary operations require an active transaction.");
+
+            FormattableString select;
+            if (_context.Database.IsNpgsql())
+                select = $"""SELECT "ID" FROM "pmSocietyWingFlatConfig" WHERE "ID" = {configId} AND "SocietyID" = {societyId} AND "IsActive" FOR UPDATE""";
+            else if (_context.Database.IsSqlServer())
+                select = $"""SELECT [ID] FROM [pmSocietyWingFlatConfig] WITH (UPDLOCK,HOLDLOCK) WHERE [ID] = {configId} AND [SocietyID] = {societyId} AND [IsActive] = 1""";
+            else
+                throw new NotSupportedException("Primary selection needs a supported locking provider.");
+
+            var locked = await _context.Database.SqlQuery<int>(select).ToListAsync(cancellationToken);
+            if (locked.Count != 1)
+                throw new InvalidOperationException("Selected flat configuration is invalid or inactive.");
+        }
+        else if (!await _context.PmSocietyWingFlatConfigs.AnyAsync(c =>
+                     c.Id == configId && c.SocietyId == societyId && c.IsActive, cancellationToken))
+        {
+            throw new InvalidOperationException("Selected flat configuration is invalid or inactive.");
+        }
+    }
+
+    public Task<List<ResidentFlatMapping>> GetActiveApprovedFlatPeersForUpdateAsync(
+        int societyId,
+        int configId,
+        int? excludeResidentId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _context.ResidentFlatMappings
             .Include(m => m.Resident)
                 .ThenInclude(r => r.User)
-            .AnyAsync(m =>
+            .Where(m =>
                 m.SocietyWingFlatConfigId == configId &&
-                m.OwnershipType == "Owner" &&
                 m.IsActive &&
+                m.SocietyWingFlatConfig.SocietyId == societyId &&
+                m.SocietyWingFlatConfig.IsActive &&
                 m.Resident != null &&
-                m.Resident.Status != "Rejected" &&
-                m.Resident.Status != "Inactive" &&
-                (m.Resident.User == null || m.Resident.User.IsActive),
-                cancellationToken);
+                m.Resident.Status != null &&
+                m.Resident.Status.ToUpper() == "APPROVED" &&
+                (m.Resident.User == null || m.Resident.User.IsActive));
+
+        if (excludeResidentId.HasValue)
+        {
+            query = query.Where(m => m.ResidentId != excludeResidentId.Value);
+        }
+
+        return query.ToListAsync(cancellationToken);
+    }
 
     public Task AddUserAsync(SysmUser user, CancellationToken cancellationToken = default) =>
         _context.SysmUsers.AddAsync(user, cancellationToken).AsTask();

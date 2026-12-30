@@ -44,7 +44,8 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
                 exception.Message.Contains("Multiple", StringComparison.OrdinalIgnoreCase) ||
                 exception.Message.Contains("duplicate", StringComparison.OrdinalIgnoreCase) ||
                 exception.Message.Contains("already mapped", StringComparison.OrdinalIgnoreCase) ||
-                exception.Message.Contains("already has an assigned", StringComparison.OrdinalIgnoreCase)
+                exception.Message.Contains("already has an assigned", StringComparison.OrdinalIgnoreCase) ||
+                exception.Message.Contains("active Society Admins", StringComparison.OrdinalIgnoreCase)
                     ? StatusCodes.Status409Conflict
                     : StatusCodes.Status400BadRequest,
                 "Invalid Operation",

@@ -263,7 +263,7 @@ public class VisitorController : ControllerBase
         [FromQuery] int? floorId,
         [FromQuery] int? flatId,
         [FromQuery] string? wing,
-        [FromQuery] int? flatNo,
+        [FromQuery] string? flatNo,
         CancellationToken cancellationToken)
     {
         var currentUserId = _currentUser.GetRequiredUserId();
@@ -283,12 +283,18 @@ public class VisitorController : ControllerBase
             return Ok(idData);
         }
 
-        var (data, errorMessage) = await _queryService.LookupResidentAsync(currentUserId, wing, flatNo, cancellationToken);
+        var (data, errorMessage) = await _queryService.LookupResidentAsync(currentUserId, wing, flatNo, floorId, cancellationToken);
         if (data is null)
         {
             if (errorMessage != null && errorMessage.Contains("Multiple", StringComparison.OrdinalIgnoreCase))
             {
                 return Conflict(new { message = errorMessage });
+            }
+            if (errorMessage != null &&
+                (errorMessage.Contains("required", StringComparison.OrdinalIgnoreCase) ||
+                 errorMessage.Equals("Selected floor is invalid.", StringComparison.OrdinalIgnoreCase)))
+            {
+                return BadRequest(new { message = errorMessage });
             }
             return NotFound(new { message = errorMessage ?? "No approved resident found for this unit." });
         }

@@ -17,4 +17,5 @@ public interface IResidentService
     Task<ResidentResponseDto?> GetByIdScopedAsync(int id, int? societyId, int? onlyResidentUserId = null, CancellationToken cancellationToken = default);
     Task<ResidentResponseDto?> UpdateScopedAsync(int id, UpdateResidentDto dto, int? societyId, int? onlyResidentUserId = null, CancellationToken cancellationToken = default);
     Task<bool> DeleteScopedAsync(int id, int? societyId, CancellationToken cancellationToken = default);
+    Task<bool> DeleteScopedAsync(int id, int? societyId, int? successorResidentId, CancellationToken cancellationToken = default);
 }

@@ -379,4 +379,139 @@ public class SocietyConfigurationIntegrationTests : IClassFixture<PremisusWebApp
             doc.RootElement[0].TryGetProperty("flatTypeId", out _).Should().BeFalse(); // WhenWritingNull
         }
     }
+
+    [Fact]
+    public async Task PAdminWings_EnforcesSocietyScopedCodeAndActiveNameUniqueness_AcrossSocietiesAndUpdateLifecycle()
+    {
+        var superToken = _factory.IssueToken(1, AppRoles.SuperAdmin, roleId: 1);
+        using var client = CreateClient(superToken);
+
+        // Seed dedicated Societies 11, 12, and 13 cleanly in isolated InMemory DB if not yet present
+        using (var setupScope = _factory.Services.CreateScope())
+        {
+            var db = setupScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            foreach (var socId in new[] { 11, 12, 13 })
+            {
+                if (!await db.PmAccounts.AnyAsync(a => a.ID == socId))
+                {
+                    db.PmAccounts.Add(new PmAccount
+                    {
+                        ID = socId,
+                        SocName = $"Wing Test Society {socId}",
+                        Code = $"WTS{socId}",
+                        IsActive = true,
+                        CreatedDate = DateTime.UtcNow
+                    });
+                }
+            }
+            await db.SaveChangesAsync();
+        }
+
+        // 1. Society 11 creates Wing Code "A", Name "Wing A" -> 200 OK
+        var s11CreateResp = await client.PostAsJsonAsync("/api/padmin/wings", new CreateWingDto
+        {
+            SocietyID = 11,
+            Code = "A",
+            Name = "Wing A",
+            IsActive = true
+        });
+        s11CreateResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var s11Wing = await s11CreateResp.Content.ReadFromJsonAsync<WingListDto>();
+        s11Wing.Should().NotBeNull();
+        s11Wing!.Code.Should().Be("A");
+        s11Wing.Name.Should().Be("Wing A");
+        s11Wing.IsActive.Should().BeTrue();
+
+        // 2. Society 11 creates duplicate Code "A" (case-insensitive "a") -> 409 Conflict ProblemDetails
+        var s11DupCodeResp = await client.PostAsJsonAsync("/api/padmin/wings", new CreateWingDto
+        {
+            SocietyID = 11,
+            Code = "a",
+            Name = "Wing Another",
+            IsActive = true
+        });
+        s11DupCodeResp.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        using (var errDoc = JsonDocument.Parse(await s11DupCodeResp.Content.ReadAsStringAsync()))
+        {
+            errDoc.RootElement.GetProperty("status").GetInt32().Should().Be(409);
+            errDoc.RootElement.GetProperty("detail").GetString().Should().Be("A wing with this code already exists.");
+            errDoc.RootElement.TryGetProperty("correlationId", out var corr).Should().BeTrue();
+            corr.GetString().Should().NotBeNullOrWhiteSpace();
+        }
+
+        // 3. Society 12 & Society 13 can BOTH create Code "A", Name "Wing A" -> 200 OK
+        var s12CreateResp = await client.PostAsJsonAsync("/api/padmin/wings", new CreateWingDto
+        {
+            SocietyID = 12,
+            Code = "A",
+            Name = "Wing A",
+            IsActive = true
+        });
+        s12CreateResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var s12Wing = (await s12CreateResp.Content.ReadFromJsonAsync<WingListDto>())!;
+
+        var s13CreateResp = await client.PostAsJsonAsync("/api/padmin/wings", new CreateWingDto
+        {
+            SocietyID = 13,
+            Code = "A",
+            Name = "Wing A",
+            IsActive = true
+        });
+        s13CreateResp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // 4. Society 11 creates another active wing with Name "Wing A" and different Code "B" -> 409 Conflict
+        var s11DupNameResp = await client.PostAsJsonAsync("/api/padmin/wings", new CreateWingDto
+        {
+            SocietyID = 11,
+            Code = "B",
+            Name = "Wing A",
+            IsActive = true
+        });
+        s11DupNameResp.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        using (var errDoc = JsonDocument.Parse(await s11DupNameResp.Content.ReadAsStringAsync()))
+        {
+            errDoc.RootElement.GetProperty("status").GetInt32().Should().Be(409);
+            errDoc.RootElement.GetProperty("detail").GetString().Should().Be("An active wing with this name already exists.");
+            errDoc.RootElement.TryGetProperty("correlationId", out _).Should().BeTrue();
+        }
+
+        // 5. Deactivate Society 11 Wing "A": reusing Code "A" STILL returns 409 Conflict, while Name "Wing A" IS reusable with Code "C"
+        (await client.DeleteAsync($"/api/padmin/wings/{s11Wing.Id}")).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        (await client.PostAsJsonAsync("/api/padmin/wings", new CreateWingDto
+        {
+            SocietyID = 11,
+            Code = "A",
+            Name = "Wing Reactivated Attempt",
+            IsActive = true
+        })).StatusCode.Should().Be(HttpStatusCode.Conflict);
+
+        var reuseNameResp = await client.PostAsJsonAsync("/api/padmin/wings", new CreateWingDto
+        {
+            SocietyID = 11,
+            Code = "C",
+            Name = "Wing A",
+            IsActive = true
+        });
+        reuseNameResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var s11WingC = (await reuseNameResp.Content.ReadFromJsonAsync<WingListDto>())!;
+
+        // 6. Updating a wing excludes its own ID and enforces same-society duplicate protection; Society 12 retains Code "A" / Name "Wing A"
+        (await client.PutAsJsonAsync($"/api/padmin/wings/{s12Wing.Id}", new UpdateWingDto
+        {
+            Code = "A",
+            Name = "Wing A",
+            IsActive = true
+        })).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        (await client.PutAsJsonAsync($"/api/padmin/wings/{s11WingC.Id}", new UpdateWingDto
+        {
+            Code = "A",
+            Name = "Wing C Updated",
+            IsActive = true
+        })).StatusCode.Should().Be(HttpStatusCode.Conflict);
+
+        var s12List = await client.GetFromJsonAsync<List<WingListDto>>("/api/padmin/wings?societyId=12");
+        s12List.Should().ContainSingle(w => w.Id == s12Wing.Id && w.Code == "A" && w.Name == "Wing A" && w.IsActive);
+    }
 }

@@ -50,7 +50,8 @@ public class PremisusWebApplicationFactory : WebApplicationFactory<Program>
             using var sp = services.BuildServiceProvider();
             using var scope = sp.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            db.Database.EnsureCreated();
+            if (!db.Database.IsInMemory())
+                throw new InvalidOperationException("This fixture requires the EF InMemory provider.");
             SeedTestData(db);
         });
     }

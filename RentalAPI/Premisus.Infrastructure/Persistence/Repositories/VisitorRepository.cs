@@ -125,12 +125,52 @@ public class VisitorRepository : IVisitorRepository
                         (m.Resident.User == null || m.Resident.User.IsActive))
             .ToListAsync(cancellationToken);
 
+    public Task<List<int>> GetActiveFlatConfigIdsByUnitAsync(
+        int societyId,
+        string normalizedWing,
+        string flatCode,
+        int? floorId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedFlat = flatCode.Trim().ToLower();
+        return _context.PmSocietyWingFlatConfigs
+            .AsNoTracking()
+            .Where(c => c.IsActive &&
+                        c.SocietyId == societyId &&
+                        c.Wing.IsActive &&
+                        c.Floor.IsActive &&
+                        (!floorId.HasValue || c.FloorId == floorId.Value) &&
+                        (c.Wing.Code.ToUpper() == normalizedWing ||
+                         c.Wing.Name.ToUpper() == normalizedWing) &&
+                        ((c.FlatNumber != null && c.FlatNumber.Trim().ToLower() == normalizedFlat) ||
+                         (c.FlatNumber == null &&
+                          _context.PmFlatConfigs.Any(f =>
+                              f.Id == c.FlatID &&
+                              f.IsActive &&
+                              f.FlatNumber != null &&
+                              f.FlatNumber.Trim().ToLower() == normalizedFlat)) ||
+                         (c.FlatNumber == null && c.FlatType != null && c.FlatType.Type != null && c.FlatType.Type.Trim().ToLower() == normalizedFlat)))
+            .Select(c => c.Id)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+    }
+
     public Task<List<ResidentFlatMapping>> GetActiveApprovedResidentMappingsByUnitAsync(
         int societyId,
         string normalizedWing,
         string flatCode,
         CancellationToken cancellationToken = default) =>
-        _context.ResidentFlatMappings
+        GetActiveApprovedResidentMappingsByUnitAsync(societyId, normalizedWing, flatCode, floorId: null, cancellationToken);
+
+    public Task<List<ResidentFlatMapping>> GetActiveApprovedResidentMappingsByUnitAsync(
+        int societyId,
+        string normalizedWing,
+        string flatCode,
+        int? floorId,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedFlat = flatCode.Trim().ToLower();
+        return _context.ResidentFlatMappings
             .AsNoTracking()
             .Include(m => m.Resident)
                 .ThenInclude(r => r.User)
@@ -141,15 +181,23 @@ public class VisitorRepository : IVisitorRepository
             .Where(m => m.IsActive &&
                         m.SocietyWingFlatConfig.IsActive &&
                         m.SocietyWingFlatConfig.SocietyId == societyId &&
+                        (!floorId.HasValue || m.SocietyWingFlatConfig.FloorId == floorId.Value) &&
                         (m.SocietyWingFlatConfig.Wing.Code.ToUpper() == normalizedWing ||
                          m.SocietyWingFlatConfig.Wing.Name.ToUpper() == normalizedWing) &&
-                        (m.SocietyWingFlatConfig.FlatNumber == flatCode ||
-                         (m.SocietyWingFlatConfig.FlatType != null && m.SocietyWingFlatConfig.FlatType.Type == flatCode)) &&
+                        ((m.SocietyWingFlatConfig.FlatNumber != null && m.SocietyWingFlatConfig.FlatNumber.Trim().ToLower() == normalizedFlat) ||
+                         (m.SocietyWingFlatConfig.FlatNumber == null &&
+                          _context.PmFlatConfigs.Any(f =>
+                              f.Id == m.SocietyWingFlatConfig.FlatID &&
+                              f.IsActive &&
+                              f.FlatNumber != null &&
+                              f.FlatNumber.Trim().ToLower() == normalizedFlat)) ||
+                         (m.SocietyWingFlatConfig.FlatNumber == null && m.SocietyWingFlatConfig.FlatType != null && m.SocietyWingFlatConfig.FlatType.Type != null && m.SocietyWingFlatConfig.FlatType.Type.Trim().ToLower() == normalizedFlat)) &&
                         m.Resident != null &&
                         m.Resident.Status != null &&
                         m.Resident.Status.ToUpper() == "APPROVED" &&
                         (m.Resident.User == null || m.Resident.User.IsActive))
             .ToListAsync(cancellationToken);
+    }
 
     public Task AddVisitorRequestAsync(VisitorRequest request, CancellationToken cancellationToken = default) =>
         _context.VisitorRequests.AddAsync(request, cancellationToken).AsTask();

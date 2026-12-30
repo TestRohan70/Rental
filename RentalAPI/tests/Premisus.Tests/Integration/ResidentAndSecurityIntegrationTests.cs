@@ -196,14 +196,7 @@ public class ResidentAndSecurityIntegrationTests : IClassFixture<PremisusWebAppl
         using var client = CreateClient(superToken);
         using var anonClient = CreateClient();
 
-        // Seeded Society 1 already has active PmAdminAccount -> 409 Conflict
-        var existingConflict = await client.PostAsJsonAsync("/api/padmin/societies/1/admin", new
-        {
-            userName = $"conflict_{Guid.NewGuid():N}",
-            email = $"conflict_{Guid.NewGuid():N}@test.local",
-            password = "Password@123"
-        });
-        existingConflict.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        // Fresh societies verify canonical provisioning (up to 2 active admins) and legacy route validation
 
         // Legacy route without societyId rejects rather than binding societyId = 0
         var missingSocResp = await client.PostAsJsonAsync("/api/padmin/society-admin", new
@@ -245,11 +238,19 @@ public class ResidentAndSecurityIntegrationTests : IClassFixture<PremisusWebAppl
         var pendingResp = await newAdminClient.GetAsync("/api/Admin/pendingResidents");
         pendingResp.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        // Second admin on same society rejected with 409 Conflict
-        var conflictResp = await client.PostAsJsonAsync($"/api/padmin/societies/{soc1Id}/admin", new
+        // Second admin on same society succeeds (max 2 active admins allowed), and third is rejected with 409 Conflict
+        var secondAdminResp = await client.PostAsJsonAsync($"/api/padmin/societies/{soc1Id}/admin", new
         {
             userName = $"socadmin2_{suffix}",
             email = $"socadmin2_{suffix}@test.local",
+            password = "Password@123"
+        });
+        secondAdminResp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var conflictResp = await client.PostAsJsonAsync($"/api/padmin/societies/{soc1Id}/admin", new
+        {
+            userName = $"socadmin3_{suffix}",
+            email = $"socadmin3_{suffix}@test.local",
             password = "Password@123"
         });
         conflictResp.StatusCode.Should().Be(HttpStatusCode.Conflict);
@@ -453,12 +454,13 @@ public class ResidentAndSecurityIntegrationTests : IClassFixture<PremisusWebAppl
         firstAJson.Should().Contain($"\"username\":\"{adminAUser}\"");
         firstAJson.Should().NotContainEquivalentOf("passwordHash");
 
+        // Second active admin via /api/padmin/societies/{id}/admin succeeds (2 total); third via /api/padmin/society-admin returns 409
         (await superClient.PostAsJsonAsync($"/api/padmin/societies/{socA}/admin", new
         {
             userName = $"ua2_{suffix}",
             email = $"ua2_{suffix}@test.local",
             password = "Password@123"
-        })).StatusCode.Should().Be(HttpStatusCode.Conflict);
+        })).StatusCode.Should().Be(HttpStatusCode.OK);
 
         (await superClient.PostAsJsonAsync("/api/padmin/society-admin", new
         {
@@ -468,7 +470,7 @@ public class ResidentAndSecurityIntegrationTests : IClassFixture<PremisusWebAppl
             password = "Password@123"
         })).StatusCode.Should().Be(HttpStatusCode.Conflict);
 
-        // 2. Order B: First via POST /api/padmin/societies/{id}/admin -> subsequent PmAdminAccount & legacy return 409
+        // 2. Order B: First via POST /api/padmin/societies/{id}/admin -> second via legacy succeeds (2 total) -> third via PmAdminAccount returns 409
         var adminBEmail = $"ub_{suffix}@test.local";
         var firstBResp = await superClient.PostAsJsonAsync($"/api/padmin/societies/{socB}/admin", new
         {
@@ -481,20 +483,27 @@ public class ResidentAndSecurityIntegrationTests : IClassFixture<PremisusWebAppl
         firstBBody.Should().Contain("\"message\":\"SocietyAdmin created and assigned successfully.\"");
         firstBBody.Should().Contain($"\"societyId\":{socB}");
 
-        (await superClient.PostAsJsonAsync("/api/PmAdminAccount", new
-        {
-            societyID = socB,
-            name = "Admin B2",
-            email = $"ub2_{suffix}@test.local",
-            username = $"ub2_{suffix}",
-            password = "Password@123"
-        })).StatusCode.Should().Be(HttpStatusCode.Conflict);
-
         (await superClient.PostAsJsonAsync("/api/padmin/society-admin", new
         {
             societyId = socB,
-            userName = $"ub3_{suffix}",
+            userName = $"ub2_{suffix}",
+            email = $"ub2_{suffix}@test.local",
+            password = "Password@123"
+        })).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        (await superClient.PostAsJsonAsync("/api/PmAdminAccount", new
+        {
+            societyID = socB,
+            name = "Admin B3",
             email = $"ub3_{suffix}@test.local",
+            username = $"ub3_{suffix}",
+            password = "Password@123"
+        })).StatusCode.Should().Be(HttpStatusCode.Conflict);
+
+        (await superClient.PostAsJsonAsync($"/api/padmin/societies/{socB}/admin", new
+        {
+            userName = $"ub4_{suffix}",
+            email = $"ub4_{suffix}@test.local",
             password = "Password@123"
         })).StatusCode.Should().Be(HttpStatusCode.Conflict);
 
@@ -597,7 +606,12 @@ public class ResidentAndSecurityIntegrationTests : IClassFixture<PremisusWebAppl
             await db.SaveChangesAsync();
         }
 
-        // Active legacy-only mapping blocks all 3 routes with 409 Conflict
+        // Active legacy-only mapping counts as 1 active admin: 1 additional canonical admin succeeds (2 total), and the 3rd is blocked across all 3 routes with 409 Conflict
+        (await superClient.PostAsJsonAsync("/api/PmAdminAccount", new
+        {
+            societyID = socBlocked, name = "SecondCanonical", email = $"blk_ok_{suffix}@test.local", username = $"blk_ok_{suffix}", password = "Password@123"
+        })).StatusCode.Should().Be(HttpStatusCode.OK);
+
         (await superClient.PostAsJsonAsync("/api/PmAdminAccount", new
         {
             societyID = socBlocked, name = "X", email = $"blk1_{suffix}@test.local", username = $"blk1_{suffix}", password = "Password@123"
@@ -613,11 +627,21 @@ public class ResidentAndSecurityIntegrationTests : IClassFixture<PremisusWebAppl
             societyId = socBlocked, userName = $"blk3_{suffix}", email = $"blk3_{suffix}@test.local", password = "Password@123"
         })).StatusCode.Should().Be(HttpStatusCode.Conflict);
 
-        // Inactive mapping, inactive user, non-SOCIETYADMIN role, and orphaned mapping do NOT block
+        // Inactive mapping, inactive user, non-SOCIETYADMIN role, and orphaned mapping do NOT count toward the limit of 2
         (await superClient.PostAsJsonAsync("/api/PmAdminAccount", new
         {
             societyID = socInactiveMap, name = "IM", email = $"ok_im_{suffix}@test.local", username = $"ok_im_{suffix}", password = "Password@123"
         })).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        (await superClient.PostAsJsonAsync($"/api/padmin/societies/{socInactiveMap}/admin", new
+        {
+            userName = $"ok_im2_{suffix}", email = $"ok_im2_{suffix}@test.local", password = "Password@123"
+        })).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        (await superClient.PostAsJsonAsync("/api/padmin/society-admin", new
+        {
+            societyId = socInactiveMap, userName = $"ok_im3_{suffix}", email = $"ok_im3_{suffix}@test.local", password = "Password@123"
+        })).StatusCode.Should().Be(HttpStatusCode.Conflict);
 
         (await superClient.PostAsJsonAsync($"/api/padmin/societies/{socInactiveUser}/admin", new
         {

@@ -121,12 +121,17 @@ public class SecurityAndMultiTenantIntegrationTests : IClassFixture<PremisusWebA
         using var doc = System.Text.Json.JsonDocument.Parse(societyJson);
         var createdSocietyId = doc.RootElement.GetProperty("id").GetInt32();
         var originalCode = doc.RootElement.GetProperty("code").GetString();
+        var detailUrl = $"/api/PmAccount/{createdSocietyId}";
+        (await superClient.DeleteAsync(detailUrl)).StatusCode.Should().Be(HttpStatusCode.OK);
+        var inactive = await superClient.GetFromJsonAsync<JsonElement>(detailUrl);
+        inactive.GetProperty("isActive").GetBoolean().Should().BeFalse();
         foreach (var name in new[] { "First edit", "Second edit" })
         {
             var edit = await superClient.PutAsJsonAsync($"/api/PmAccount/{createdSocietyId}",
                 new { socName = name, isActive = true, spcDtl = new[] { new { Name = "Test contact" } } });
             edit.StatusCode.Should().Be(HttpStatusCode.OK);
             var saved = await superClient.GetFromJsonAsync<JsonElement>($"/api/PmAccount/{createdSocietyId}");
+            saved.GetProperty("isActive").GetBoolean().Should().BeTrue();
             saved.GetProperty("code").GetString().Should().Be(originalCode);
             saved.GetProperty("socName").GetString().Should().Be(name);
         }
@@ -146,15 +151,36 @@ public class SecurityAndMultiTenantIntegrationTests : IClassFixture<PremisusWebA
         adminJson.Should().NotContainEquivalentOf("passwordHash");
         adminJson.Should().NotContain("AQAAAA");
 
-        var duplicateAdminResp = await superClient.PostAsJsonAsync("/api/PmAdminAccount", new
+        var duplicateEmailResp = await superClient.PostAsJsonAsync("/api/PmAdminAccount", new
         {
             societyID = createdSocietyId,
-            name = "Duplicate Admin",
+            name = "Duplicate Email Admin",
             email = "PHASE4A.ADMIN@test.local",
             username = "dup_admin",
             password = "AdminPassword@2026"
         });
-        duplicateAdminResp.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        duplicateEmailResp.StatusCode.Should().Be(HttpStatusCode.Conflict);
+
+        var secondAdminResp = await superClient.PostAsJsonAsync("/api/PmAdminAccount", new
+        {
+            societyID = createdSocietyId,
+            name = "Phase4a Second Admin",
+            email = "phase4a.admin2@test.local",
+            phone = "9998887771",
+            username = "phase4a_admin2",
+            password = "AdminPassword@2026"
+        });
+        secondAdminResp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var thirdAdminResp = await superClient.PostAsJsonAsync("/api/PmAdminAccount", new
+        {
+            societyID = createdSocietyId,
+            name = "Third Admin",
+            email = "phase4a.admin3@test.local",
+            username = "phase4a_admin3",
+            password = "AdminPassword@2026"
+        });
+        thirdAdminResp.StatusCode.Should().Be(HttpStatusCode.Conflict);
 
         using var anonClient = CreateClientWithToken();
         var loginResp = await anonClient.PostAsJsonAsync("/api/Auth/login", new
@@ -163,6 +189,13 @@ public class SecurityAndMultiTenantIntegrationTests : IClassFixture<PremisusWebA
             password = "AdminPassword@2026"
         });
         loginResp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var secondLoginResp = await anonClient.PostAsJsonAsync("/api/Auth/login", new
+        {
+            userName = "phase4a.admin2@test.local",
+            password = "AdminPassword@2026"
+        });
+        secondLoginResp.StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
     [Fact]

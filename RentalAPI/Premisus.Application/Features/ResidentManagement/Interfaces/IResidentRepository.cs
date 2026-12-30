@@ -18,7 +18,13 @@ public interface IResidentRepository
     Task<int?> GetRoleIdByCodeAsync(string roleCode, CancellationToken cancellationToken = default);
     Task<int?> ResolveSocietyAdminSocietyIdAsync(int adminUserId, CancellationToken cancellationToken = default);
     Task<FlatConfigSummary?> GetActiveFlatConfigSummaryAsync(int configId, CancellationToken cancellationToken = default);
-    Task<bool> HasActiveNonRejectedOwnerForFlatAsync(int configId, CancellationToken cancellationToken = default);
+    Task<bool> HasApprovedPrimaryForUpdateAsync(int societyId, int configId, CancellationToken cancellationToken = default);
+    Task LockFlatConfigForUpdateAsync(int societyId, int configId, CancellationToken cancellationToken = default);
+    Task<List<ResidentFlatMapping>> GetActiveApprovedFlatPeersForUpdateAsync(
+        int societyId,
+        int configId,
+        int? excludeResidentId = null,
+        CancellationToken cancellationToken = default);
     Task AddUserAsync(SysmUser user, CancellationToken cancellationToken = default);
     Task AddResidentAsync(Resident resident, CancellationToken cancellationToken = default);
     Task AddResidentFlatMappingAsync(ResidentFlatMapping mapping, CancellationToken cancellationToken = default);

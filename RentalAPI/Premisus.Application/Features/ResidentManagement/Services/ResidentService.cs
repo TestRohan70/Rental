@@ -42,7 +42,6 @@ public sealed class ResidentService : IResidentService
         ArgumentNullException.ThrowIfNull(dto);
 
         var normalizedOwnership = NormalizeOwnershipType(dto.OwnershipType);
-        bool isPrimary = normalizedOwnership == "Owner";
         var email = dto.Email.Trim();
 
         if (await _repository.EmailExistsAsync(email, cancellationToken))
@@ -63,12 +62,6 @@ public sealed class ResidentService : IResidentService
 
         var resident = await _unitOfWork.ExecuteInTransactionAsync(async innerCt =>
         {
-            if (normalizedOwnership == "Owner" &&
-                await _repository.HasActiveNonRejectedOwnerForFlatAsync(config.Id, innerCt))
-            {
-                throw new InvalidOperationException("An active owner is already registered for this flat.");
-            }
-
             var sysUser = new SysmUser
             {
                 UserName = email,
@@ -99,7 +92,7 @@ public sealed class ResidentService : IResidentService
                 ResidentId = createdResident.Id,
                 SocietyWingFlatConfigId = config.Id,
                 OwnershipType = normalizedOwnership,
-                IsPrimary = isPrimary,
+                IsPrimary = false, // Assign a primary only after approval.
                 StartDate = DateTime.UtcNow,
                 EndDate = null,
                 IsActive = true
@@ -240,10 +233,14 @@ public sealed class ResidentService : IResidentService
                 ResidentId = createdResident.Id,
                 SocietyWingFlatConfigId = config.Id,
                 OwnershipType = ownershipType,
-                IsPrimary = true,
                 StartDate = DateTime.UtcNow,
                 IsActive = true
             };
+
+            await _repository.LockFlatConfigForUpdateAsync(config.SocietyId, config.Id, innerCt);
+            var peers = await _repository.GetActiveApprovedFlatPeersForUpdateAsync(
+                config.SocietyId, config.Id, createdResident.Id, innerCt);
+            ResidentPrimaryPolicy.ApplyOnActivation(mapping, peers);
 
             await _repository.AddResidentFlatMappingAsync(mapping, innerCt);
             await _unitOfWork.SaveChangesAsync(innerCt);
@@ -311,9 +308,16 @@ public sealed class ResidentService : IResidentService
         };
     }
 
+    public Task<bool> DeleteScopedAsync(
+        int id,
+        int? societyId,
+        CancellationToken cancellationToken = default) =>
+        DeleteScopedAsync(id, societyId, successorResidentId: null, cancellationToken);
+
     public async Task<bool> DeleteScopedAsync(
         int id,
         int? societyId,
+        int? successorResidentId,
         CancellationToken cancellationToken = default)
     {
         var resident = await _repository.GetResidentForDeleteScopedAsync(id, societyId, cancellationToken);
@@ -327,10 +331,34 @@ public sealed class ResidentService : IResidentService
         {
             var utcNow = DateTime.UtcNow;
 
+            // Lock affected flats deterministically by SocietyWingFlatConfigId to prevent concurrent deadlocks,
+            // and resolve all succession requirements before deactivating the departing resident/user.
+            var activeMappings = resident.FlatMappings
+                .Where(m => m.IsActive)
+                .OrderBy(m => m.SocietyWingFlatConfigId)
+                .ToList();
+
+            foreach (var mapping in activeMappings)
+            {
+                var mappingSocietyId = mapping.SocietyWingFlatConfig?.SocietyId ?? societyId ?? 0;
+                if (mapping.IsPrimary && mappingSocietyId > 0)
+                {
+                    await _repository.LockFlatConfigForUpdateAsync(
+                        mappingSocietyId, mapping.SocietyWingFlatConfigId, innerCt);
+                    var peers = await _repository.GetActiveApprovedFlatPeersForUpdateAsync(
+                        mappingSocietyId, mapping.SocietyWingFlatConfigId, resident.Id, innerCt);
+                    ResidentPrimaryPolicy.ResolveSuccessionOnDeactivation(mapping, peers, successorResidentId);
+                }
+                else
+                {
+                    mapping.IsPrimary = false;
+                }
+            }
+
             resident.Status = "Inactive";
             resident.UpdatedDate = utcNow;
 
-            foreach (var mapping in resident.FlatMappings.Where(m => m.IsActive))
+            foreach (var mapping in activeMappings)
             {
                 mapping.IsActive = false;
                 mapping.EndDate = utcNow;

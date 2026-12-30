@@ -3,6 +3,7 @@ using Premisus.Application.Features.VisitorManagement.Interfaces;
 using Premisus.Domain.Constants;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -157,28 +158,52 @@ public sealed class VisitorQueryService : IVisitorQueryService
         return await _repository.GetSocietyFlatsAsync(securityContext.SocietyId, wingId, floorId, cancellationToken);
     }
 
+    public Task<(ResidentLookupResponseDto? Data, string? ErrorMessage)> LookupResidentAsync(
+        int currentUserId,
+        string? wing,
+        string? flatNo,
+        CancellationToken cancellationToken = default) =>
+        LookupResidentAsync(currentUserId, wing, flatNo, floorId: null, cancellationToken);
+
     public async Task<(ResidentLookupResponseDto? Data, string? ErrorMessage)> LookupResidentAsync(
         int currentUserId,
         string? wing,
-        int? flatNo,
+        string? flatNo,
+        int? floorId,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(wing) || !flatNo.HasValue || flatNo.Value <= 0)
+        var trimmedFlat = flatNo?.Trim();
+        if (string.IsNullOrWhiteSpace(wing) ||
+            string.IsNullOrEmpty(trimmedFlat) ||
+            (int.TryParse(trimmedFlat, NumberStyles.Integer, CultureInfo.InvariantCulture, out var numericFlat) && numericFlat <= 0))
         {
             return (null, "Wing and a valid flat number are required.");
         }
 
+        if (floorId is <= 0)
+        {
+            return (null, "Selected floor is invalid.");
+        }
+
         var securityContext = await VisitorRequestMapper.GetSecurityUserContextAsync(_repository, currentUserId, cancellationToken);
         var normalizedWing = wing.Trim().ToUpperInvariant();
-        var flatNoString = flatNo.Value.ToString();
+        var flatNoString = trimmedFlat;
+
+        var matchingFlatConfigIds = await _repository.GetActiveFlatConfigIdsByUnitAsync(
+            securityContext.SocietyId, normalizedWing, flatNoString, floorId, cancellationToken);
+
+        if (matchingFlatConfigIds.Count > 1)
+        {
+            return (null, $"Multiple active flats match Wing {normalizedWing} and Flat {flatNoString} across floors. Specify floorId to disambiguate.");
+        }
 
         var residentMappings = await _repository.GetActiveApprovedResidentMappingsByUnitAsync(
-            securityContext.SocietyId, normalizedWing, flatNoString, cancellationToken);
+            securityContext.SocietyId, normalizedWing, flatNoString, floorId, cancellationToken);
 
         var (resolved, resolutionError) = VisitorRequestMapper.ResolveSingleApprovedMapping(residentMappings);
         if (resolved?.Resident is null)
         {
-            return (null, resolutionError ?? $"No approved resident found for Wing {normalizedWing} and Flat {flatNo} in your society.");
+            return (null, resolutionError ?? $"No approved resident found for Wing {normalizedWing} and Flat {flatNoString} in your society.");
         }
 
         var flatDisplay = resolved.SocietyWingFlatConfig?.FlatNumber ?? flatNoString;

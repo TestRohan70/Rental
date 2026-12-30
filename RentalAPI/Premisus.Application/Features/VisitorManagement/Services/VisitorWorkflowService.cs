@@ -45,6 +45,15 @@ public sealed class VisitorWorkflowService : IVisitorWorkflowService
         _photoUrlSigner = photoUrlSigner;
     }
 
+    private static string? NormalizePhone(string? value)
+    {
+        var phone = value?.Trim();
+        if (string.IsNullOrEmpty(phone)) return null;
+        if (phone.Length > 20)
+            throw new InvalidOperationException("Visitor phone cannot exceed 20 characters.");
+        return phone;
+    }
+
     public async Task<PlannedVisitorResponseDto> CreatePlannedAsync(
         int currentUserId,
         CreatePlannedVisitorRequestDto dto,
@@ -52,6 +61,7 @@ public sealed class VisitorWorkflowService : IVisitorWorkflowService
     {
         ArgumentNullException.ThrowIfNull(dto);
 
+        var phone = NormalizePhone(dto.VisitorPhone);
         if (string.IsNullOrWhiteSpace(dto.VisitorName))
         {
             throw new InvalidOperationException("Visitor name is required.");
@@ -98,7 +108,7 @@ public sealed class VisitorWorkflowService : IVisitorWorkflowService
         var request = new VisitorRequest
         {
             VisitorName = dto.VisitorName.Trim(),
-            VisitorPhone = string.IsNullOrWhiteSpace(dto.VisitorPhone) ? null : dto.VisitorPhone.Trim(),
+            VisitorPhone = phone,
             Purpose = string.IsNullOrWhiteSpace(dto.Purpose) ? null : dto.Purpose.Trim(),
             Wing = wingName,
             FlatNo = flatNo,
@@ -140,6 +150,7 @@ public sealed class VisitorWorkflowService : IVisitorWorkflowService
     {
         ArgumentNullException.ThrowIfNull(dto);
 
+        var phone = NormalizePhone(dto.VisitorPhone);
         if (string.IsNullOrWhiteSpace(dto.VisitorName))
         {
             throw new InvalidOperationException("Visitor name is required.");
@@ -169,7 +180,7 @@ public sealed class VisitorWorkflowService : IVisitorWorkflowService
         var request = new VisitorRequest
         {
             VisitorName = dto.VisitorName.Trim(),
-            VisitorPhone = string.IsNullOrWhiteSpace(dto.VisitorPhone) ? null : dto.VisitorPhone.Trim(),
+            VisitorPhone = phone,
             Purpose = string.IsNullOrWhiteSpace(dto.Purpose) ? null : dto.Purpose.Trim(),
             Wing = wingName,
             FlatNo = flatNo,

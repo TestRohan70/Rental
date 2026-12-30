@@ -205,7 +205,22 @@ public class VisitorServicesUnitTests
             Task.FromResult(ResidentMappings.Where(m => m.SocietyWingFlatConfigId == configId && m.IsActive).ToList());
 
         public Task<List<ResidentFlatMapping>> GetActiveApprovedResidentMappingsByUnitAsync(int societyId, string normalizedWing, string flatCode, CancellationToken cancellationToken = default) =>
-            Task.FromResult(ResidentMappings.Where(m => m.IsActive && m.SocietyWingFlatConfig?.SocietyId == societyId).ToList());
+            GetActiveApprovedResidentMappingsByUnitAsync(societyId, normalizedWing, flatCode, floorId: null, cancellationToken);
+
+        public Task<List<int>> GetActiveFlatConfigIdsByUnitAsync(int societyId, string normalizedWing, string flatCode, int? floorId = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(FlatConfigs.Values
+                .Where(c => c.SocietyId == societyId && c.IsActive && (!floorId.HasValue || c.FloorId == floorId.Value) &&
+                            string.Equals(c.FlatNumber?.Trim(), flatCode.Trim(), StringComparison.OrdinalIgnoreCase))
+                .Select(c => c.Id)
+                .Distinct()
+                .ToList());
+
+        public Task<List<ResidentFlatMapping>> GetActiveApprovedResidentMappingsByUnitAsync(int societyId, string normalizedWing, string flatCode, int? floorId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(ResidentMappings.Where(m =>
+                m.IsActive &&
+                m.SocietyWingFlatConfig?.SocietyId == societyId &&
+                (!floorId.HasValue || m.SocietyWingFlatConfig.FloorId == floorId.Value) &&
+                string.Equals(m.SocietyWingFlatConfig.FlatNumber?.Trim(), flatCode.Trim(), StringComparison.OrdinalIgnoreCase)).ToList());
 
         public Task AddVisitorRequestAsync(VisitorRequest request, CancellationToken cancellationToken = default)
         {
@@ -407,5 +422,78 @@ public class VisitorServicesUnitTests
         lookup.Should().NotBeNull();
         lookup!.Name.Should().Be("Alice");
         lookup.OwnershipType.Should().Be("Owner");
+    }
+
+    [Fact]
+    public async Task VisitorQueryService_LookupResidentAsync_SupportsNumericAndAlphanumericTrimmedAndFloorDisambiguation()
+    {
+        var repo = SeedFakeRepo();
+        var wing = repo.FlatConfigs[1].Wing!;
+
+        // Numeric flat "101" on Floor 1
+        var cfgNum = new PmSocietyWingFlatConfig
+        {
+            Id = 2, SocietyId = 1, WingId = 1, FloorId = 1, FlatTypeId = 1, FlatID = 2, FlatNumber = "101", Wing = wing, IsActive = true
+        };
+        var resNum = new Resident { Id = 51, UserId = 60, Name = "Numeric Occupant", Status = "Approved" };
+        repo.FlatConfigs[2] = cfgNum;
+        repo.Residents.Add(resNum);
+        repo.ResidentMappings.Add(new ResidentFlatMapping
+        {
+            Id = 2, ResidentId = 51, Resident = resNum, SocietyWingFlatConfigId = 2, SocietyWingFlatConfig = cfgNum, OwnershipType = "Owner", IsPrimary = true, IsActive = true
+        });
+
+        // Alphanumeric flat "A-201" across Floor 1 and Floor 2
+        var cfgAlphaF1 = new PmSocietyWingFlatConfig
+        {
+            Id = 3, SocietyId = 1, WingId = 1, FloorId = 1, FlatTypeId = 1, FlatID = 3, FlatNumber = "A-201", Wing = wing, IsActive = true
+        };
+        var cfgAlphaF2 = new PmSocietyWingFlatConfig
+        {
+            Id = 4, SocietyId = 1, WingId = 1, FloorId = 2, FlatTypeId = 1, FlatID = 4, FlatNumber = "A-201", Wing = wing, IsActive = true
+        };
+        var resAlphaF1 = new Resident { Id = 52, UserId = 61, Name = "Alpha Floor 1", Status = "Approved" };
+        var resAlphaF2 = new Resident { Id = 53, UserId = 62, Name = "Alpha Floor 2", Status = "Approved" };
+        repo.FlatConfigs[3] = cfgAlphaF1;
+        repo.FlatConfigs[4] = cfgAlphaF2;
+        repo.Residents.AddRange(new[] { resAlphaF1, resAlphaF2 });
+        repo.ResidentMappings.AddRange(new[]
+        {
+            new ResidentFlatMapping { Id = 3, ResidentId = 52, Resident = resAlphaF1, SocietyWingFlatConfigId = 3, SocietyWingFlatConfig = cfgAlphaF1, OwnershipType = "Owner", IsPrimary = true, IsActive = true },
+            new ResidentFlatMapping { Id = 4, ResidentId = 53, Resident = resAlphaF2, SocietyWingFlatConfigId = 4, SocietyWingFlatConfig = cfgAlphaF2, OwnershipType = "Owner", IsPrimary = true, IsActive = true }
+        });
+
+        var sut = new VisitorQueryService(repo, new FakePhotoUrlSigner());
+
+        // 1. Validation failures (missing, whitespace-only, zero, negative numeric)
+        foreach (var invalidFlat in new string?[] { null, "", "   ", "0", "-1", " -42 " })
+        {
+            var (data, err) = await sut.LookupResidentAsync(4, "A", invalidFlat);
+            data.Should().BeNull();
+            err.Should().Be("Wing and a valid flat number are required.");
+        }
+
+        // 2. Positive numeric flat "101" preserved
+        var (numData, numErr) = await sut.LookupResidentAsync(4, "A", "101");
+        numErr.Should().BeNull();
+        numData!.Name.Should().Be("Numeric Occupant");
+        numData.FlatNo.Should().Be("101");
+
+        // 3. Alphanumeric unique flat "A-101" (case-insensitive & trimmed)
+        var (trimmedData, trimmedErr) = await sut.LookupResidentAsync(4, " a ", " a-101 ");
+        trimmedErr.Should().BeNull();
+        trimmedData!.Name.Should().Be("Alice");
+        trimmedData.FlatNo.Should().Be("A-101");
+
+        // 4. Multiple floors matching "A-201" without floorId returns ambiguity error
+        var (ambData, ambErr) = await sut.LookupResidentAsync(4, "A", "a-201");
+        ambData.Should().BeNull();
+        ambErr.Should().Contain("Multiple").And.Contain("Specify floorId");
+
+        // 5. Correct floorId disambiguates "a-201" cleanly
+        var (f2Data, f2Err) = await sut.LookupResidentAsync(4, "A", " a-201 ", floorId: 2);
+        f2Err.Should().BeNull();
+        f2Data!.Name.Should().Be("Alpha Floor 2");
+        f2Data.SocietyWingFlatConfigId.Should().Be(4);
     }
 }

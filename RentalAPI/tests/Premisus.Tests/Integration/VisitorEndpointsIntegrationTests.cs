@@ -23,6 +23,48 @@ public class VisitorEndpointsIntegrationTests : IClassFixture<PremisusWebApplica
         _factory = factory;
     }
 
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    [InlineData("   ", null)]
+    [InlineData("  12  ", "12")]
+    [InlineData("12345678901234567890", "12345678901234567890")]
+    [InlineData("123456789012345678901", null)]
+    public async Task PhoneValidation_AppliesToJsonAndMultipart(string? input, string? expected)
+    {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        using var resident = CreateClient(_factory.IssueToken(6, AppRoles.Resident, 1, 3));
+        using var gate = CreateClient(_factory.IssueToken(4, AppRoles.Security, 1, 4));
+        var before = await db.VisitorRequests.CountAsync();
+        var notifications = await db.Notifications.CountAsync();
+        var name = Guid.NewGuid().ToString();
+        var json = new Dictionary<string, string> { ["visitorName"] = name };
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(name), "VisitorName");
+        form.Add(new StringContent("1"), "SocietyWingFlatConfigId");
+        if (input != null)
+        {
+            json["visitorPhone"] = input;
+            form.Add(new StringContent(input), "VisitorPhone");
+        }
+        using var planned = await resident.PostAsJsonAsync("/api/Visitor/planned", json);
+        using var unplanned = await gate.PostAsync("/api/Visitor/unplanned", form);
+        if (input?.Length > 20)
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, planned.StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, unplanned.StatusCode);
+            Assert.Equal(before, await db.VisitorRequests.CountAsync());
+            Assert.Equal(notifications, await db.Notifications.CountAsync());
+            return;
+        }
+        Assert.Equal(HttpStatusCode.OK, planned.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, unplanned.StatusCode);
+        var rows = await db.VisitorRequests.Where(r => r.VisitorName == name).ToListAsync();
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, r => Assert.Equal(expected, r.VisitorPhone));
+    }
+
     private HttpClient CreateClient(string? token = null)
     {
         var client = _factory.CreateClient();
@@ -231,5 +273,9 @@ public class VisitorEndpointsIntegrationTests : IClassFixture<PremisusWebApplica
         approveResp.StatusCode.Should().Be(HttpStatusCode.OK);
         var approved = await approveResp.Content.ReadFromJsonAsync<VisitorRequestResponseDto>();
         approved!.StatusCode.Should().Be(VisitorStatusConstants.Approved);
+
+        using var cleanup = _factory.Services.CreateScope();
+        await cleanup.ServiceProvider.GetRequiredService<Premisus.Application.Features.VisitorManagement.Interfaces.IPhotoStorageService>()
+            .DeleteAsync(unsigned);
     }
 }

@@ -78,11 +78,14 @@ public class PmAdminAccountService : IPmAdminAccountService
         var trimmedUsername = dto.Username.Trim();
         var passwordHash = _passwordHasher.HashIdentityPassword(dto.Password);
 
+        const int maxActiveSocietyAdminsPerSociety = 2;
+
         return await _unitOfWork.ExecuteInTransactionAsync(async _ =>
         {
-            if (await _repository.HasActiveSocietyAdminAsync(dto.SocietyID))
+            if (await _repository.CountActiveSocietyAdminsAsync(dto.SocietyID) >= maxActiveSocietyAdminsPerSociety)
             {
-                throw new InvalidOperationException("This society already has an assigned Society Admin.");
+                throw new InvalidOperationException(
+                    $"This society already has the maximum of {maxActiveSocietyAdminsPerSociety} active Society Admins.");
             }
 
             if (await _repository.EmailExistsAsync(normalizedEmail))

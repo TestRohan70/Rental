@@ -109,20 +109,29 @@ public class SocietyManagementServiceTests
         public Task<bool> SocietyExistsAsync(int societyId) =>
             Task.FromResult(Societies.Contains(societyId));
 
-        public Task<bool> HasActiveSocietyAdminAsync(int societyId)
-        {
-            if (Accounts.Any(a => a.SocietyID == societyId && a.IsActive))
-            {
-                return Task.FromResult(true);
-            }
+        public Task<bool> HasActiveSocietyAdminAsync(int societyId) =>
+            Task.FromResult(CountActiveSocietyAdmins(societyId) > 0);
 
-            return Task.FromResult(SocietyUserMappings.Any(m =>
-                m.SocietyId == societyId &&
-                m.IsActive &&
-                m.User != null &&
-                m.User.IsActive &&
-                m.User.RoleNavigation != null &&
-                m.User.RoleNavigation.Code == AppRoles.SocietyAdmin));
+        public Task<int> CountActiveSocietyAdminsAsync(int societyId) =>
+            Task.FromResult(CountActiveSocietyAdmins(societyId));
+
+        private int CountActiveSocietyAdmins(int societyId)
+        {
+            var canonicalCount = Accounts.Count(a => a.SocietyID == societyId && a.IsActive);
+            var legacyUnlinkedCount = SocietyUserMappings
+                .Where(m =>
+                    m.SocietyId == societyId &&
+                    m.IsActive &&
+                    m.User != null &&
+                    m.User.IsActive &&
+                    m.User.AdminID == null &&
+                    m.User.RoleNavigation != null &&
+                    m.User.RoleNavigation.Code == AppRoles.SocietyAdmin)
+                .Select(m => m.UserId)
+                .Distinct()
+                .Count();
+
+            return canonicalCount + legacyUnlinkedCount;
         }
 
         public Task<bool> EmailExistsAsync(string email)
@@ -366,14 +375,23 @@ public class SocietyManagementServiceTests
             Password = "Password@1"
         });
 
-        await FluentActions.Invoking(() => sut.CreateAsync(new PmAdminAccountCreateDto
+        await sut.CreateAsync(new PmAdminAccountCreateDto
         {
             SocietyID = 1,
             Name = "Second Admin",
             Email = "second@test.local",
             Username = "second",
             Password = "Password@1"
-        })).Should().ThrowAsync<InvalidOperationException>().WithMessage("*already has an assigned Society Admin*");
+        });
+
+        await FluentActions.Invoking(() => sut.CreateAsync(new PmAdminAccountCreateDto
+        {
+            SocietyID = 1,
+            Name = "Third Admin",
+            Email = "third@test.local",
+            Username = "third",
+            Password = "Password@1"
+        })).Should().ThrowAsync<InvalidOperationException>().WithMessage("*maximum of 2 active Society Admins*");
 
         // Duplicate username on another society is rejected cleanly without partial records
         await FluentActions.Invoking(() => sut.CreateAsync(new PmAdminAccountCreateDto
@@ -385,12 +403,56 @@ public class SocietyManagementServiceTests
             Password = "Password@1"
         })).Should().ThrowAsync<InvalidOperationException>().WithMessage("Username already exists.");
 
-        repo.Accounts.Should().ContainSingle();
-        repo.Users.Should().ContainSingle();
+        repo.Accounts.Should().HaveCount(2);
+        repo.Users.Should().HaveCount(2);
     }
 
     [Fact]
-    public async Task PmAdminAccountService_LegacyGuard_BlocksActiveSocietyAdminMapping_AndIgnoresInactiveOrNonAdminMappings()
+    public async Task PmAdminAccountService_InactiveAdminAccountDoesNotCountAgainstTwoAdminLimit()
+    {
+        var repo = new FakePmAdminAccountRepository();
+        repo.Accounts.Add(new PmAdminAccount
+        {
+            ID = 50,
+            SocietyID = 1,
+            Name = "Inactive Admin",
+            Email = "inactive@test.local",
+            Username = "inactive_admin",
+            PasswordHash = "h",
+            IsActive = false
+        });
+        var sut = new PmAdminAccountService(repo, new FakePasswordHasher(), new FakeUnitOfWork());
+
+        await sut.CreateAsync(new PmAdminAccountCreateDto
+        {
+            SocietyID = 1,
+            Name = "Active One",
+            Email = "active1@test.local",
+            Username = "active1",
+            Password = "Password@1"
+        });
+
+        await sut.CreateAsync(new PmAdminAccountCreateDto
+        {
+            SocietyID = 1,
+            Name = "Active Two",
+            Email = "active2@test.local",
+            Username = "active2",
+            Password = "Password@1"
+        });
+
+        await FluentActions.Invoking(() => sut.CreateAsync(new PmAdminAccountCreateDto
+        {
+            SocietyID = 1,
+            Name = "Active Three",
+            Email = "active3@test.local",
+            Username = "active3",
+            Password = "Password@1"
+        })).Should().ThrowAsync<InvalidOperationException>().WithMessage("*maximum of 2 active Society Admins*");
+    }
+
+    [Fact]
+    public async Task PmAdminAccountService_LegacyGuard_CountsActiveSocietyAdminMappingTowardLimitOfTwo_AndIgnoresInactiveOrNonAdminMappings()
     {
         var repo = new FakePmAdminAccountRepository();
         repo.Societies.UnionWith(new[] { 10, 11, 12, 13, 14 });
@@ -428,12 +490,19 @@ public class SocietyManagementServiceTests
             }
         });
 
+        // Society 10 already has 1 active legacy SocietyAdmin mapping, so 1 additional canonical admin is allowed and a 2nd is blocked.
+        (await sut.CreateAsync(new PmAdminAccountCreateDto
+        {
+            SocietyID = 10, Name = "Second10", Email = "s10@test.local", Username = "s10", Password = "Password@1"
+        })).SocietyID.Should().Be(10);
+
         await FluentActions.Invoking(() => sut.CreateAsync(new PmAdminAccountCreateDto
         {
             SocietyID = 10, Name = "Blocked", Email = "b10@test.local", Username = "b10", Password = "Password@1"
-        })).Should().ThrowAsync<InvalidOperationException>().WithMessage("*already has an assigned Society Admin*");
+        })).Should().ThrowAsync<InvalidOperationException>().WithMessage("*maximum of 2 active Society Admins*");
 
         (await sut.CreateAsync(new PmAdminAccountCreateDto { SocietyID = 11, Name = "Ok11", Email = "o11@test.local", Username = "o11", Password = "Password@1" })).SocietyID.Should().Be(11);
+        (await sut.CreateAsync(new PmAdminAccountCreateDto { SocietyID = 11, Name = "Ok11b", Email = "o11b@test.local", Username = "o11b", Password = "Password@1" })).SocietyID.Should().Be(11);
         (await sut.CreateAsync(new PmAdminAccountCreateDto { SocietyID = 12, Name = "Ok12", Email = "o12@test.local", Username = "o12", Password = "Password@1" })).SocietyID.Should().Be(12);
         (await sut.CreateAsync(new PmAdminAccountCreateDto { SocietyID = 13, Name = "Ok13", Email = "o13@test.local", Username = "o13", Password = "Password@1" })).SocietyID.Should().Be(13);
         (await sut.CreateAsync(new PmAdminAccountCreateDto { SocietyID = 14, Name = "Ok14", Email = "o14@test.local", Username = "o14", Password = "Password@1" })).SocietyID.Should().Be(14);

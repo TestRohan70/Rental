@@ -99,12 +99,12 @@ public class ResidentController : ControllerBase
 
     [HttpDelete("{id}")]
     [Authorize(Roles = $"{AppRoles.SuperAdmin},{AppRoles.SocietyAdmin}")]
-    public async Task<IActionResult> Delete(int id)
+    public async Task<IActionResult> Delete(int id, [FromQuery] int? successorResidentId = null)
     {
         var tenant = await _tenantContext.ResolveAsync();
         var result = tenant.IsGlobalAdmin
-            ? await _residentService.DeleteScopedAsync(id, societyId: null)
-            : await _residentService.DeleteScopedAsync(id, tenant.SocietyId);
+            ? await _residentService.DeleteScopedAsync(id, societyId: null, successorResidentId)
+            : await _residentService.DeleteScopedAsync(id, tenant.SocietyId, successorResidentId);
 
         if (!result)
         {

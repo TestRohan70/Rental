@@ -90,7 +90,7 @@ public class ResidentAndSecurityServicesTests
         public readonly List<ResidentFlatMapping> Mappings = new();
         public readonly Dictionary<int, FlatConfigSummary> FlatConfigs = new();
         public readonly Dictionary<int, int> AdminSocietyByUserId = new();
-        public bool HasOwnerForFlat { get; set; }
+        public bool HasApprovedPrimary { get; set; }
         public int? ResidentRoleId { get; set; } = 3;
 
         private int _nextUserId = 100;
@@ -119,8 +119,41 @@ public class ResidentAndSecurityServicesTests
         public Task<FlatConfigSummary?> GetActiveFlatConfigSummaryAsync(int configId, CancellationToken cancellationToken = default) =>
             Task.FromResult(FlatConfigs.TryGetValue(configId, out var cfg) ? cfg : null);
 
-        public Task<bool> HasActiveNonRejectedOwnerForFlatAsync(int configId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(HasOwnerForFlat);
+        public Task<bool> HasApprovedPrimaryForUpdateAsync(int societyId, int configId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(HasApprovedPrimary);
+
+        public Task LockFlatConfigForUpdateAsync(int societyId, int configId, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        public Task<List<ResidentFlatMapping>> GetActiveApprovedFlatPeersForUpdateAsync(
+            int societyId,
+            int configId,
+            int? excludeResidentId = null,
+            CancellationToken cancellationToken = default)
+        {
+            var peers = Mappings.Where(m =>
+                m.SocietyWingFlatConfigId == configId &&
+                m.IsActive &&
+                (!excludeResidentId.HasValue || m.ResidentId != excludeResidentId.Value) &&
+                Residents.Any(r => r.Id == m.ResidentId &&
+                                   string.Equals(r.Status, "Approved", StringComparison.OrdinalIgnoreCase) &&
+                                   (!r.UserId.HasValue || (Users.FirstOrDefault(u => u.Id == r.UserId.Value)?.IsActive ?? true))))
+                .ToList();
+
+            if (peers.Count == 0 && HasApprovedPrimary)
+            {
+                peers.Add(new ResidentFlatMapping
+                {
+                    SocietyWingFlatConfigId = configId,
+                    ResidentId = -1,
+                    OwnershipType = "Owner",
+                    IsPrimary = true,
+                    IsActive = true
+                });
+            }
+
+            return Task.FromResult(peers);
+        }
 
         public Task AddUserAsync(SysmUser user, CancellationToken cancellationToken = default)
         {
@@ -190,6 +223,9 @@ public class ResidentAndSecurityServicesTests
 
         public Task<bool> HasActiveSocietyAdminAsync(int societyId) =>
             Task.FromResult(Accounts.Any(a => a.SocietyID == societyId && a.IsActive));
+
+        public Task<int> CountActiveSocietyAdminsAsync(int societyId) =>
+            Task.FromResult(Accounts.Count(a => a.SocietyID == societyId && a.IsActive));
 
         public Task<bool> EmailExistsAsync(string email)
         {
@@ -346,18 +382,20 @@ public class ResidentAndSecurityServicesTests
         uow.TransactionCount.Should().Be(1);
         uow.SaveChangesCount.Should().Be(3);
         repo.Users.Should().ContainSingle(u => u.Email == "alice@test.local" && u.Password == "HASH(Password@123)");
-        repo.Mappings.Should().ContainSingle(m => m.OwnershipType == "Owner" && m.IsPrimary);
+        repo.Mappings.Should().ContainSingle(m => m.OwnershipType == "Owner" && !m.IsPrimary);
         notifications.ResidentNotifications.Should().ContainSingle(r => r.Id == created.Id);
 
-        repo.HasOwnerForFlat = true;
-        await FluentActions.Invoking(() => sut.SelfRegisterAsync(new SelfRegisterResidentDto
+        repo.HasApprovedPrimary = true;
+        var second = await sut.SelfRegisterAsync(new SelfRegisterResidentDto
         {
             Name = "Second Owner",
             Email = "alice2@test.local",
             Password = "Password@123",
             SocietyWingFlatConfigId = 1,
             OwnershipType = "Owner"
-        })).Should().ThrowAsync<InvalidOperationException>().WithMessage("An active owner is already registered for this flat.");
+        });
+        second.Status.Should().Be("Pending");
+        repo.Mappings.Should().OnlyContain(m => !m.IsPrimary);
     }
 
     [Fact]
@@ -461,7 +499,7 @@ public class ResidentAndSecurityServicesTests
         });
         var uow = new FakeUnitOfWork();
         var currentUser = new FakeCurrentUser { UserId = 777 };
-        var sut = new ResidentApprovalService(repo, uow, currentUser);
+        var sut = new ResidentApprovalService(repo, uow, currentUser, new FakeResidentRepository());
 
         (await sut.GetPendingResidentsAsync(1)).Should().ContainSingle();
         (await sut.GetApprovedResidentsAsync(1)).Should().ContainSingle();
@@ -533,6 +571,24 @@ public class ResidentAndSecurityServicesTests
             u.Password == "IDHASH(Password@123)" &&
             u.IsActive);
         adminRepo.SocietyUserMappings.Should().BeEmpty();
+
+        var secondResult = await sut.CreateSocietyAdminAsync(new CreateSocietyAdminDto
+        {
+            SocietyId = 1,
+            UserName = "admin_two",
+            Email = "admin2@test.local",
+            Password = "Password@123"
+        });
+        secondResult.SocietyId.Should().Be(1);
+        pmAdminRepo.Accounts.Should().HaveCount(2);
+
+        await FluentActions.Invoking(() => sut.CreateSocietyAdminAsync(new CreateSocietyAdminDto
+        {
+            SocietyId = 1,
+            UserName = "admin_three",
+            Email = "admin3@test.local",
+            Password = "Password@123"
+        })).Should().ThrowAsync<InvalidOperationException>().WithMessage("*maximum of 2 active Society Admins*");
     }
 
     [Fact]
@@ -595,7 +651,7 @@ public class ResidentAndSecurityServicesTests
                 new() { IsActive = true, SocietyWingFlatConfig = new PmSocietyWingFlatConfig { SocietyId = 1 } }
             }
         });
-        var sut = new ResidentApprovalService(repo, new FakeUnitOfWork(), new FakeCurrentUser { UserId = null });
+        var sut = new ResidentApprovalService(repo, new FakeUnitOfWork(), new FakeCurrentUser { UserId = null }, new FakeResidentRepository());
 
         await FluentActions.Invoking(() => sut.ApproveResidentAsync(55, societyId: 1))
             .Should().ThrowAsync<UnauthorizedAccessException>();
@@ -604,5 +660,101 @@ public class ResidentAndSecurityServicesTests
 
         repo.Residents.Single().Status.Should().Be("Pending");
         repo.Residents.Single().ApprovedBy.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ResidentService_OwnerSupersedesPrimaryTenant_AndMultiOwnerDeactivationRequiresExplicitSuccessor()
+    {
+        var repo = new FakeResidentRepository();
+        repo.AdminSocietyByUserId[2] = 1;
+        repo.FlatConfigs[10] = new FlatConfigSummary(10, 1, 10, 20, 30);
+        repo.Users.Add(new SysmUser { Id = 1, Email = "tenant@test.local", IsActive = true });
+
+        var cfg = new PmSocietyWingFlatConfig { Id = 10, SocietyId = 1 };
+        var tenant = new Resident { Id = 10, UserId = 1, Name = "Sole Tenant", Status = "Approved" };
+        repo.Residents.Add(tenant);
+
+        var tenantMap = new ResidentFlatMapping
+        {
+            Id = 100,
+            ResidentId = 10,
+            SocietyWingFlatConfigId = 10,
+            SocietyWingFlatConfig = cfg,
+            OwnershipType = "Tenant",
+            IsPrimary = true,
+            IsActive = true
+        };
+        repo.Mappings.Add(tenantMap);
+
+        var uow = new FakeUnitOfWork();
+        var sut = new ResidentService(repo, uow, new FakePasswordHasher(), new FakeNotificationService());
+
+        // Activating Owner One on a flat where Tenant is primary promotes Owner One and demotes Tenant (D3.2).
+        var owner1 = await sut.RegisterResidentByAdminAsync(2, new CreateResidentUserDto
+        {
+            Name = "Owner One",
+            Email = "owner1@test.local",
+            Password = "Password@123",
+            SocietyWingFlatConfigId = 10,
+            OwnershipType = "Owner"
+        });
+        var owner1Map = repo.Mappings.Single(m => m.ResidentId == owner1.Id);
+        owner1Map.SocietyWingFlatConfig = cfg;
+        owner1Map.IsPrimary.Should().BeTrue();
+        tenantMap.IsPrimary.Should().BeFalse();
+
+        var owner2 = await sut.RegisterResidentByAdminAsync(2, new CreateResidentUserDto
+        {
+            Name = "Owner Two",
+            Email = "owner2@test.local",
+            Password = "Password@123",
+            SocietyWingFlatConfigId = 10,
+            OwnershipType = "Owner"
+        });
+        var owner2Map = repo.Mappings.Single(m => m.ResidentId == owner2.Id);
+        owner2Map.SocietyWingFlatConfig = cfg;
+        owner2Map.IsPrimary.Should().BeFalse();
+
+        // Deactivating primary Owner One when Tenant + Owner Two remain: Owner Two is the sole Owner (D3.2),
+        // so Owner Two is auto-promoted without needing successorResidentId and Tenant remains non-primary.
+        (await sut.DeleteScopedAsync(owner1.Id, societyId: 1)).Should().BeTrue();
+        owner1Map.IsPrimary.Should().BeFalse();
+        owner1Map.IsActive.Should().BeFalse();
+        owner2Map.IsPrimary.Should().BeTrue();
+        tenantMap.IsPrimary.Should().BeFalse();
+
+        // Add two more approved Owners so >=2 approved Owners remain after deactivating Owner Two -> requires explicit successorResidentId (D3.1).
+        var owner3 = await sut.RegisterResidentByAdminAsync(2, new CreateResidentUserDto
+        {
+            Name = "Owner Three",
+            Email = "owner3@test.local",
+            Password = "Password@123",
+            SocietyWingFlatConfigId = 10,
+            OwnershipType = "Owner"
+        });
+        var owner3Map = repo.Mappings.Single(m => m.ResidentId == owner3.Id);
+        owner3Map.SocietyWingFlatConfig = cfg;
+
+        var owner4 = await sut.RegisterResidentByAdminAsync(2, new CreateResidentUserDto
+        {
+            Name = "Owner Four",
+            Email = "owner4@test.local",
+            Password = "Password@123",
+            SocietyWingFlatConfigId = 10,
+            OwnershipType = "Owner"
+        });
+        var owner4Map = repo.Mappings.Single(m => m.ResidentId == owner4.Id);
+        owner4Map.SocietyWingFlatConfig = cfg;
+
+        await FluentActions.Invoking(() => sut.DeleteScopedAsync(owner2.Id, societyId: 1))
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*Multiple*");
+        repo.Residents.Single(r => r.Id == owner2.Id).Status.Should().Be("Approved");
+        repo.Users.Single(u => u.Id == owner2.UserId).IsActive.Should().BeTrue();
+
+        (await sut.DeleteScopedAsync(owner2.Id, societyId: 1, successorResidentId: owner4.Id)).Should().BeTrue();
+        owner2Map.IsPrimary.Should().BeFalse();
+        owner2Map.IsActive.Should().BeFalse();
+        owner4Map.IsPrimary.Should().BeTrue();
+        owner3Map.IsPrimary.Should().BeFalse();
     }
 }

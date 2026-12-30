@@ -1,4 +1,7 @@
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Premisus.Infrastructure.Persistence;
 using Premisus.Application.Features.ResidentManagement.DTOs;
 using System.Net;
 using System.Net.Http.Json;
@@ -101,5 +104,13 @@ public class PublicLookupAndSignupIntegrationTests : IClassFixture<PremisusWebAp
         resp.StatusCode.Should().Be(HttpStatusCode.Created);
         var body = await resp.Content.ReadAsStringAsync();
         body.Should().Contain("pending approval");
+
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        var userId = await db.SysmUsers.Where(u => u.Email == uniqueEmail).Select(u => u.Id).SingleAsync();
+        var residentId = await db.Residents.Where(r => r.UserId == userId).Select(r => r.Id).SingleAsync();
+        var recipients = await db.Notifications.Where(n => n.ResidentId == residentId)
+            .OrderBy(n => n.UserId).Select(n => n.UserId).ToArrayAsync();
+        Assert.Equal(new[] { 1, 2 }, recipients);
     }
 }

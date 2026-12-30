@@ -20,28 +20,31 @@ public class PmAdminAccountRepository : IPmAdminAccountRepository
     public Task<bool> SocietyExistsAsync(int societyId) =>
         _context.PmAccounts.AsNoTracking().AnyAsync(s => s.ID == societyId);
 
-    public async Task<bool> HasActiveSocietyAdminAsync(int societyId)
+    public async Task<bool> HasActiveSocietyAdminAsync(int societyId) =>
+        await CountActiveSocietyAdminsAsync(societyId) > 0;
+
+    public async Task<int> CountActiveSocietyAdminsAsync(int societyId)
     {
-        var hasCanonicalAdmin = await _context.PmAdminAccounts
+        var canonicalCount = await _context.PmAdminAccounts
             .AsNoTracking()
-            .AnyAsync(a => a.SocietyID == societyId && a.IsActive);
+            .CountAsync(a => a.SocietyID == societyId && a.IsActive);
 
-        if (hasCanonicalAdmin)
-        {
-            return true;
-        }
-
-        // Preserve read-only legacy SocietyUserMapping fallback guard until verified DB audit completes.
-        return await _context.SocietyUserMappings
-            .Include(m => m.User)
-                .ThenInclude(u => u!.RoleNavigation)
-            .AnyAsync(m =>
+        // Preserve read-only legacy SocietyUserMapping fallback count until verified DB audit completes.
+        var legacyUnlinkedCount = await _context.SocietyUserMappings
+            .AsNoTracking()
+            .Where(m =>
                 m.SocietyId == societyId &&
                 m.IsActive &&
                 m.User != null &&
                 m.User.IsActive &&
+                m.User.AdminID == null &&
                 m.User.RoleNavigation != null &&
-                m.User.RoleNavigation.Code == AppRoles.SocietyAdmin);
+                m.User.RoleNavigation.Code == AppRoles.SocietyAdmin)
+            .Select(m => m.UserId)
+            .Distinct()
+            .CountAsync();
+
+        return canonicalCount + legacyUnlinkedCount;
     }
 
     public async Task<bool> EmailExistsAsync(string email)
