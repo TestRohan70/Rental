@@ -97,11 +97,14 @@ public class SocietyConfigurationServiceTests
         public Task<bool> ActiveWingBelongsToSocietyAsync(int wingId, int societyId, CancellationToken cancellationToken = default) =>
             Task.FromResult(Wings.Any(w => w.Id == wingId && w.SocietyID == societyId && w.IsActive));
 
-        public Task<bool> WingCodeExistsAsync(int societyId, string code, int? excludeWingId = null, CancellationToken cancellationToken = default) =>
-            Task.FromResult(Wings.Any(w => w.SocietyID == societyId && (!excludeWingId.HasValue || w.Id != excludeWingId.Value) && w.Code.Equals(code, StringComparison.OrdinalIgnoreCase)));
+        public Task<bool> ActiveWingCodeExistsAsync(int societyId, string code, int? excludeWingId = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Wings.Any(w => w.SocietyID == societyId && (!excludeWingId.HasValue || w.Id != excludeWingId.Value) && w.Code.Equals(code.Trim(), StringComparison.OrdinalIgnoreCase) && w.IsActive));
 
         public Task<bool> ActiveWingNameExistsAsync(int societyId, string name, int? excludeWingId = null, CancellationToken cancellationToken = default) =>
-            Task.FromResult(Wings.Any(w => w.SocietyID == societyId && (!excludeWingId.HasValue || w.Id != excludeWingId.Value) && w.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && w.IsActive));
+            Task.FromResult(Wings.Any(w => w.SocietyID == societyId && (!excludeWingId.HasValue || w.Id != excludeWingId.Value) && w.Name.Equals(name.Trim(), StringComparison.OrdinalIgnoreCase) && w.IsActive));
+
+        public Task<WingMaster?> GetInactiveWingByCodeAsync(int societyId, string code, CancellationToken cancellationToken = default) =>
+            Task.FromResult(Wings.FirstOrDefault(w => w.SocietyID == societyId && !w.IsActive && w.Code.Equals(code.Trim(), StringComparison.OrdinalIgnoreCase)));
 
         public Task<WingMaster?> GetWingEntityByIdAsync(int id, CancellationToken cancellationToken = default) =>
             Task.FromResult(Wings.FirstOrDefault(w => w.Id == id));
@@ -195,7 +198,16 @@ public class SocietyConfigurationServiceTests
         {
             var matches = Mappings.Where(m => m.SocietyId == societyId && m.WingId == wingId && m.FloorId == floorId && m.IsActive).ToList();
             foreach (var match in matches) match.IsActive = false;
-            return Task.FromResult(matches.Count);
+
+            var affected = matches.Count;
+            var floor = Floors.FirstOrDefault(f => f.Id == floorId && f.SocietyID == societyId && f.WingID == wingId && f.IsActive);
+            if (floor is not null)
+            {
+                floor.IsActive = false;
+                affected++;
+            }
+
+            return Task.FromResult(affected);
         }
 
         public Task<bool> DeactivateFlatConfigAsync(int societyId, int wingId, int floorId, int flatId, CancellationToken cancellationToken = default)
@@ -389,8 +401,8 @@ public class SocietyConfigurationServiceTests
         created.FlatNumber.Should().Be("A-150");
         repo.Mappings.Should().ContainSingle(m => m.FlatID == 150 && m.FlatTypeId == 3 && m.IsActive);
 
-        // Deactivate and reactivate preserves existing FlatID = 150
-        await sut.DeactivateFloorForSocietyAsync(1, 10, 20);
+        // Deactivate flat mapping and reactivate preserves existing FlatID = 150
+        await sut.DeactivateFlatAsync(1, 10, 20, created.Id);
         var reactivated = await sut.AddMappingAsync(1, new CreateSocietyMappingDto
         {
             WingId = 10,
@@ -461,6 +473,38 @@ public class SocietyConfigurationServiceTests
 
         await sut.DeleteWingAsync(created.Id);
         repo.Wings.Single(w => w.Id == created.Id).IsActive.Should().BeFalse();
+
+        var reactivated = await sut.CreateWingAsync(new CreateWingDto { SocietyID = 1, Code = "b", Name = "Wing B Reborn" });
+        reactivated.Id.Should().Be(created.Id);
+        reactivated.IsActive.Should().BeTrue();
+        reactivated.Code.Should().Be("b");
+        reactivated.Name.Should().Be("Wing B Reborn");
+    }
+
+    [Fact]
+    public async Task DeactivateFloorForSocietyAsync_DeactivatesEmptyAndMappedFloors_WhileProtectingGlobalAndCrossTenantFloors()
+    {
+        var repo = SeedMasterData();
+        repo.Floors.Add(new FloorMaster { Id = 31, SocietyID = 1, WingID = 10, Name = "Empty Floor", FloorNumber = 2, IsActive = true });
+        repo.Floors.Add(new FloorMaster { Id = 99, SocietyID = null, WingID = null, Name = "Global Template", FloorNumber = 0, IsActive = true });
+        repo.Mappings.Add(new PmSocietyWingFlatConfig { Id = 88, SocietyId = 1, WingId = 10, FloorId = 99, FlatTypeId = 3, IsActive = true });
+        var sut = new SocietyConfigurationService(repo, new FakeUnitOfWork());
+
+        // 1. Empty society-wing floor with 0 flat mappings can be deleted/deactivated cleanly
+        await sut.DeactivateFloorForSocietyAsync(1, 10, 31);
+        repo.Floors.Single(f => f.Id == 31).IsActive.Should().BeFalse();
+
+        // 2. Deleting an already-deactivated floor or wrong society/wing fails
+        await FluentActions.Invoking(() => sut.DeactivateFloorForSocietyAsync(1, 10, 31))
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("Floor is not configured for this society wing.");
+        await FluentActions.Invoking(() => sut.DeactivateFloorForSocietyAsync(2, 10, 20))
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("Floor is not configured for this society wing.");
+        repo.Floors.Single(f => f.Id == 20).IsActive.Should().BeTrue();
+
+        // 3. Global template floor (SocietyID == null) with active mapping deactivates mapping without deactivating global template
+        await sut.DeactivateFloorForSocietyAsync(1, 10, 99);
+        repo.Mappings.Single(m => m.Id == 88).IsActive.Should().BeFalse();
+        repo.Floors.Single(f => f.Id == 99).IsActive.Should().BeTrue();
     }
 
     [Fact]
@@ -566,7 +610,7 @@ public class SocietyConfigurationServiceTests
     }
 
     [Fact]
-    public async Task WingCodeAndActiveNameUniqueness_AreSocietyScoped_WithInactiveCodeBlockedAndInactiveNameReusable()
+    public async Task WingCodeAndActiveNameUniqueness_AreSocietyScoped_WithInactiveCodeReactivatedAndInactiveNameReusable()
     {
         var repo = new FakeSocietyConfigurationRepository();
         repo.Societies.AddRange(new[]
@@ -617,15 +661,22 @@ public class SocietyConfigurationServiceTests
         var s11UpdatedToC = await sut.UpdateWingAsync(s11WingB.Id, new UpdateWingDto { Code = "C", Name = "Wing B Updated", IsActive = true });
         s11UpdatedToC.Code.Should().Be("C");
 
-        // Code 6 & Name 4: Soft-deactivate Society 11 Wing A -> Code A remains blocked in Society 11, while Name "Wing A" IS reusable
+        // Code 6 & Name 4: Soft-deactivate Society 11 Wing A -> Name "Wing A" is reusable by Code D, and recreating Code A reactivates the inactive wing
         await sut.DeleteWingAsync(s11WingA.Id);
         repo.Wings.Single(w => w.Id == s11WingA.Id).IsActive.Should().BeFalse();
-
-        await FluentActions.Invoking(() => sut.CreateWingAsync(new CreateWingDto { SocietyID = 11, Code = "A", Name = "Wing New" }))
-            .Should().ThrowAsync<InvalidOperationException>().WithMessage("A wing with this code already exists.");
 
         var reusedNameWing = await sut.CreateWingAsync(new CreateWingDto { SocietyID = 11, Code = "D", Name = "Wing A" });
         reusedNameWing.Code.Should().Be("D");
         reusedNameWing.Name.Should().Be("Wing A");
+
+        var reactivatedWingA = await sut.CreateWingAsync(new CreateWingDto { SocietyID = 11, Code = "A", Name = "Wing A Reactivated" });
+        reactivatedWingA.Id.Should().Be(s11WingA.Id);
+        reactivatedWingA.IsActive.Should().BeTrue();
+        reactivatedWingA.Name.Should().Be("Wing A Reactivated");
+        repo.Wings.Count(w => w.SocietyID == 11 && w.Code.Equals("A", StringComparison.OrdinalIgnoreCase)).Should().Be(1);
+
+        // Once reactivated, creating duplicate Code A again is rejected
+        await FluentActions.Invoking(() => sut.CreateWingAsync(new CreateWingDto { SocietyID = 11, Code = "A", Name = "Wing New" }))
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("A wing with this code already exists.");
     }
 }

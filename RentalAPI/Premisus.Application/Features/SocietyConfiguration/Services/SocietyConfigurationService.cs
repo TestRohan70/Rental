@@ -75,11 +75,29 @@ public sealed class SocietyConfigurationService : ISocietyConfigurationService
         if (string.IsNullOrWhiteSpace(name))
             throw new InvalidOperationException("Wing Name is required.");
 
-        if (await _repository.WingCodeExistsAsync(dto.SocietyID, code, null, cancellationToken))
+        if (await _repository.ActiveWingCodeExistsAsync(dto.SocietyID, code, null, cancellationToken))
             throw new InvalidOperationException("A wing with this code already exists.");
 
         if (await _repository.ActiveWingNameExistsAsync(dto.SocietyID, name, null, cancellationToken))
             throw new InvalidOperationException("An active wing with this name already exists.");
+
+        var inactiveWing = await _repository.GetInactiveWingByCodeAsync(dto.SocietyID, code, cancellationToken);
+        if (inactiveWing is not null)
+        {
+            inactiveWing.Code = code;
+            inactiveWing.Name = name;
+            inactiveWing.IsActive = dto.IsActive;
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+            return new WingListDto
+            {
+                Id = inactiveWing.Id,
+                SocietyID = inactiveWing.SocietyID,
+                Code = inactiveWing.Code,
+                Name = inactiveWing.Name,
+                IsActive = inactiveWing.IsActive
+            };
+        }
 
         var wing = new WingMaster
         {
@@ -95,6 +113,7 @@ public sealed class SocietyConfigurationService : ISocietyConfigurationService
         return new WingListDto
         {
             Id = wing.Id,
+            SocietyID = wing.SocietyID,
             Code = wing.Code,
             Name = wing.Name,
             IsActive = wing.IsActive
@@ -116,7 +135,7 @@ public sealed class SocietyConfigurationService : ISocietyConfigurationService
         if (string.IsNullOrWhiteSpace(name))
             throw new InvalidOperationException("Wing Name is required.");
 
-        if (await _repository.WingCodeExistsAsync(wing.SocietyID, code, id, cancellationToken))
+        if (await _repository.ActiveWingCodeExistsAsync(wing.SocietyID, code, id, cancellationToken))
             throw new InvalidOperationException("A wing with this code already exists.");
 
         if (await _repository.ActiveWingNameExistsAsync(wing.SocietyID, name, id, cancellationToken))
@@ -130,6 +149,7 @@ public sealed class SocietyConfigurationService : ISocietyConfigurationService
         return new WingListDto
         {
             Id = wing.Id,
+            SocietyID = wing.SocietyID,
             Code = wing.Code,
             Name = wing.Name,
             IsActive = wing.IsActive

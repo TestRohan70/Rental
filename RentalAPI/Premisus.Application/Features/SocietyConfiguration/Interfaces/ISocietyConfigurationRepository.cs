@@ -45,8 +45,9 @@ public interface ISocietyConfigurationRepository
 
     Task<bool> ActiveWingExistsAsync(int wingId, CancellationToken cancellationToken = default);
     Task<bool> ActiveWingBelongsToSocietyAsync(int wingId, int societyId, CancellationToken cancellationToken = default);
-    Task<bool> WingCodeExistsAsync(int societyId, string code, int? excludeWingId = null, CancellationToken cancellationToken = default);
+    Task<bool> ActiveWingCodeExistsAsync(int societyId, string code, int? excludeWingId = null, CancellationToken cancellationToken = default);
     Task<bool> ActiveWingNameExistsAsync(int societyId, string name, int? excludeWingId = null, CancellationToken cancellationToken = default);
+    Task<WingMaster?> GetInactiveWingByCodeAsync(int societyId, string code, CancellationToken cancellationToken = default);
     Task<WingMaster?> GetWingEntityByIdAsync(int id, CancellationToken cancellationToken = default);
     Task AddWingAsync(WingMaster wing, CancellationToken cancellationToken = default);
     Task<bool> WingHasActiveConfigsAsync(int wingId, CancellationToken cancellationToken = default);

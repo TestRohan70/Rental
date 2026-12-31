@@ -230,6 +230,7 @@ public class SocietyConfigurationIntegrationTests : IClassFixture<PremisusWebApp
             FlatId = seededFlatConfigId
         });
         validResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var createdMapping = await validResp.Content.ReadFromJsonAsync<FlatResponseDto>();
 
         // Duplicate active mapping -> 409 Conflict
         (await client.PostAsJsonAsync("/api/padmin/societies/1/mappings", new CreateSocietyMappingDto
@@ -239,8 +240,8 @@ public class SocietyConfigurationIntegrationTests : IClassFixture<PremisusWebApp
             FlatId = seededFlatConfigId
         })).StatusCode.Should().Be(HttpStatusCode.Conflict);
 
-        // Deactivate and reactivate preserves existing FlatID
-        (await client.DeleteAsync($"/api/padmin/societies/1/wings/{wingId}/floors/{floorId}")).StatusCode.Should().Be(HttpStatusCode.OK);
+        // Deactivate flat mapping and reactivate preserves existing FlatID
+        (await client.DeleteAsync($"/api/padmin/societies/1/wings/{wingId}/floors/{floorId}/flats/{createdMapping!.Id}")).StatusCode.Should().Be(HttpStatusCode.OK);
         var reactivateResp = await client.PostAsJsonAsync("/api/padmin/societies/1/mappings", new CreateSocietyMappingDto
         {
             WingId = wingId,
@@ -475,16 +476,8 @@ public class SocietyConfigurationIntegrationTests : IClassFixture<PremisusWebApp
             errDoc.RootElement.TryGetProperty("correlationId", out _).Should().BeTrue();
         }
 
-        // 5. Deactivate Society 11 Wing "A": reusing Code "A" STILL returns 409 Conflict, while Name "Wing A" IS reusable with Code "C"
+        // 5. Deactivate Society 11 Wing "A": Name "Wing A" is reusable with Code "C", and re-adding Code "A" reactivates the inactive wing without creating duplicates
         (await client.DeleteAsync($"/api/padmin/wings/{s11Wing.Id}")).StatusCode.Should().Be(HttpStatusCode.OK);
-
-        (await client.PostAsJsonAsync("/api/padmin/wings", new CreateWingDto
-        {
-            SocietyID = 11,
-            Code = "A",
-            Name = "Wing Reactivated Attempt",
-            IsActive = true
-        })).StatusCode.Should().Be(HttpStatusCode.Conflict);
 
         var reuseNameResp = await client.PostAsJsonAsync("/api/padmin/wings", new CreateWingDto
         {
@@ -495,6 +488,27 @@ public class SocietyConfigurationIntegrationTests : IClassFixture<PremisusWebApp
         });
         reuseNameResp.StatusCode.Should().Be(HttpStatusCode.OK);
         var s11WingC = (await reuseNameResp.Content.ReadFromJsonAsync<WingListDto>())!;
+
+        var reactivateCodeAResp = await client.PostAsJsonAsync("/api/padmin/wings", new CreateWingDto
+        {
+            SocietyID = 11,
+            Code = "A",
+            Name = "Wing A Reactivated",
+            IsActive = true
+        });
+        reactivateCodeAResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var reactivatedWingA = (await reactivateCodeAResp.Content.ReadFromJsonAsync<WingListDto>())!;
+        reactivatedWingA.Id.Should().Be(s11Wing.Id);
+        reactivatedWingA.IsActive.Should().BeTrue();
+
+        // Adding another active Code "A" while reactivated wing is active returns 409 Conflict
+        (await client.PostAsJsonAsync("/api/padmin/wings", new CreateWingDto
+        {
+            SocietyID = 11,
+            Code = "A",
+            Name = "Wing Duplicate Attempt",
+            IsActive = true
+        })).StatusCode.Should().Be(HttpStatusCode.Conflict);
 
         // 6. Updating a wing excludes its own ID and enforces same-society duplicate protection; Society 12 retains Code "A" / Name "Wing A"
         (await client.PutAsJsonAsync($"/api/padmin/wings/{s12Wing.Id}", new UpdateWingDto
@@ -513,5 +527,75 @@ public class SocietyConfigurationIntegrationTests : IClassFixture<PremisusWebApp
 
         var s12List = await client.GetFromJsonAsync<List<WingListDto>>("/api/padmin/wings?societyId=12");
         s12List.Should().ContainSingle(w => w.Id == s12Wing.Id && w.Code == "A" && w.Name == "Wing A" && w.IsActive);
+    }
+
+    [Fact]
+    public async Task PAdminFloors_DeactivateEmptyFloorAndMappedFloor_SucceedsAndExcludesFromActiveFloors()
+    {
+        var superToken = _factory.IssueToken(1, AppRoles.SuperAdmin, roleId: 1);
+        using var client = CreateClient(superToken);
+        var suffix = Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
+
+        var wingResp = await client.PostAsJsonAsync("/api/padmin/wings", new CreateWingDto
+        {
+            SocietyID = 1,
+            Code = $"FD{suffix}",
+            Name = $"FloorDel Wing {suffix}",
+            IsActive = true
+        });
+        wingResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var wingId = (await wingResp.Content.ReadFromJsonAsync<WingListDto>())!.Id;
+
+        // Create an empty floor (0 flats configured)
+        var floor1Resp = await client.PostAsJsonAsync("/api/padmin/masters/floors", new CreateFloorDto
+        {
+            SocietyId = 1,
+            WingId = wingId,
+            Name = $"Empty Floor {suffix}",
+            FloorNumber = 1,
+            IsActive = true
+        });
+        floor1Resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var emptyFloorId = (await floor1Resp.Content.ReadFromJsonAsync<FloorListDto>())!.Id;
+
+        // Deleting an empty floor returns 200 OK instead of 400 "Floor is not configured for this society wing."
+        (await client.DeleteAsync($"/api/padmin/societies/1/wings/{wingId}/floors/{emptyFloorId}"))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var activeFloorsAfterFirstDelete = await client.GetFromJsonAsync<List<FloorResponseDto>>(
+            $"/api/padmin/masters/floors?societyId=1&wingId={wingId}");
+        activeFloorsAfterFirstDelete.Should().NotContain(f => f.Id == emptyFloorId);
+
+        // Deleting again returns 400 because floor is no longer active/configured
+        (await client.DeleteAsync($"/api/padmin/societies/1/wings/{wingId}/floors/{emptyFloorId}"))
+            .StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        // Floor with configured flat deactivates both the flat mapping and the FloorMaster record
+        var floor2Resp = await client.PostAsJsonAsync("/api/padmin/masters/floors", new CreateFloorDto
+        {
+            SocietyId = 1,
+            WingId = wingId,
+            Name = $"Mapped Floor {suffix}",
+            FloorNumber = 2,
+            IsActive = true
+        });
+        floor2Resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var mappedFloorId = (await floor2Resp.Content.ReadFromJsonAsync<FloorListDto>())!.Id;
+
+        (await client.PostAsJsonAsync("/api/padmin/masters/flats", new CreateFlatDto
+        {
+            SocietyId = 1,
+            WingId = wingId,
+            FloorId = mappedFloorId,
+            Code = $"F2-{suffix}",
+            TypeId = 1
+        })).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        (await client.DeleteAsync($"/api/padmin/societies/1/wings/{wingId}/floors/{mappedFloorId}"))
+            .StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var activeFloorsAfterSecondDelete = await client.GetFromJsonAsync<List<FloorResponseDto>>(
+            $"/api/padmin/masters/floors?societyId=1&wingId={wingId}");
+        activeFloorsAfterSecondDelete.Should().NotContain(f => f.Id == mappedFloorId);
     }
 }

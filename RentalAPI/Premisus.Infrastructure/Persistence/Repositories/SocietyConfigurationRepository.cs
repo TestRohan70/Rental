@@ -229,20 +229,27 @@ public class SocietyConfigurationRepository : ISocietyConfigurationRepository
     public Task<bool> ActiveWingBelongsToSocietyAsync(int wingId, int societyId, CancellationToken cancellationToken = default) =>
         _context.WingMasters.AnyAsync(x => x.Id == wingId && x.SocietyID == societyId && x.IsActive, cancellationToken);
 
-    public Task<bool> WingCodeExistsAsync(int societyId, string code, int? excludeWingId = null, CancellationToken cancellationToken = default)
+    public Task<bool> ActiveWingCodeExistsAsync(int societyId, string code, int? excludeWingId = null, CancellationToken cancellationToken = default)
     {
-        var normalized = code.ToLower();
+        var normalized = code.Trim().ToLower();
         return excludeWingId.HasValue
-            ? _context.WingMasters.AnyAsync(x => x.SocietyID == societyId && x.Id != excludeWingId.Value && x.Code.ToLower() == normalized, cancellationToken)
-            : _context.WingMasters.AnyAsync(x => x.SocietyID == societyId && x.Code.ToLower() == normalized, cancellationToken);
+            ? _context.WingMasters.AnyAsync(x => x.SocietyID == societyId && x.Id != excludeWingId.Value && x.Code.ToLower() == normalized && x.IsActive, cancellationToken)
+            : _context.WingMasters.AnyAsync(x => x.SocietyID == societyId && x.Code.ToLower() == normalized && x.IsActive, cancellationToken);
     }
 
     public Task<bool> ActiveWingNameExistsAsync(int societyId, string name, int? excludeWingId = null, CancellationToken cancellationToken = default)
     {
-        var normalized = name.ToLower();
+        var normalized = name.Trim().ToLower();
         return excludeWingId.HasValue
             ? _context.WingMasters.AnyAsync(x => x.SocietyID == societyId && x.Id != excludeWingId.Value && x.Name.ToLower() == normalized && x.IsActive, cancellationToken)
             : _context.WingMasters.AnyAsync(x => x.SocietyID == societyId && x.Name.ToLower() == normalized && x.IsActive, cancellationToken);
+    }
+
+    public Task<WingMaster?> GetInactiveWingByCodeAsync(int societyId, string code, CancellationToken cancellationToken = default)
+    {
+        var normalized = code.Trim().ToLower();
+        return _context.WingMasters
+            .FirstOrDefaultAsync(x => x.SocietyID == societyId && !x.IsActive && x.Code.ToLower() == normalized, cancellationToken);
     }
 
     public Task<WingMaster?> GetWingEntityByIdAsync(int id, CancellationToken cancellationToken = default) =>
@@ -362,7 +369,23 @@ public class SocietyConfigurationRepository : ISocietyConfigurationRepository
             config.IsActive = false;
         }
 
-        return configs.Count;
+        // Deactivate society-wing-owned floors too so empty floors can be removed while preserving global templates (SocietyID == null).
+        var floor = await _context.FloorMasters
+            .FirstOrDefaultAsync(f =>
+                f.Id == floorId &&
+                f.SocietyID == societyId &&
+                f.WingID == wingId &&
+                f.IsActive,
+                cancellationToken);
+
+        var affected = configs.Count;
+        if (floor is not null)
+        {
+            floor.IsActive = false;
+            affected++;
+        }
+
+        return affected;
     }
 
     public async Task<bool> DeactivateFlatConfigAsync(int societyId, int wingId, int floorId, int flatId, CancellationToken cancellationToken = default)
