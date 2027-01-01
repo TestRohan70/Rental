@@ -1,0 +1,146 @@
+name: Backend CI
+
+on:
+  push:
+    branches:
+      - main
+      - architecture-change
+  pull_request:
+    branches:
+      - main
+      - architecture-change
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  SOLUTION_PATH: RentalAPI/RentalAPI.sln
+  TEST_PROJECT_PATH: RentalAPI/tests/Premisus.Tests/Premisus.Tests.csproj
+
+jobs:
+  build-test-docker:
+    name: Restore, Build, Test & Validate Docker Image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore solution
+        run: dotnet restore "${{ env.SOLUTION_PATH }}"
+
+      - name: Build Release configuration
+        run: dotnet build "${{ env.SOLUTION_PATH }}" -c Release --no-restore
+
+      - name: Run Unit tests
+        run: |
+          dotnet test "${{ env.TEST_PROJECT_PATH }}" \
+            -c Release \
+            --no-build \
+            --filter "Category=Unit" \
+            --results-directory TestResults/unit \
+            --logger "trx;LogFileName=unit.trx" \
+            --logger "console;verbosity=normal"
+
+      - name: Run Architecture tests
+        run: |
+          dotnet test "${{ env.TEST_PROJECT_PATH }}" \
+            -c Release \
+            --no-build \
+            --filter "Category=Architecture" \
+            --results-directory TestResults/architecture \
+            --logger "trx;LogFileName=architecture.trx" \
+            --logger "console;verbosity=normal"
+
+      - name: Run InMemory Integration tests
+        run: |
+          dotnet test "${{ env.TEST_PROJECT_PATH }}" \
+            -c Release \
+            --no-build \
+            --filter "Category=Integration" \
+            --results-directory TestResults/integration \
+            --logger "trx;LogFileName=integration.trx" \
+            --logger "console;verbosity=normal"
+
+      - name: Verify PostgreSQL Integration tests report as Skipped when unconfigured
+        run: |
+          # Intentionally unset PREMISUS_PG_TEST_CONNECTION: CI uses zero live database credentials.
+          unset PREMISUS_PG_TEST_CONNECTION || true
+          dotnet test "${{ env.TEST_PROJECT_PATH }}" \
+            -c Release \
+            --no-build \
+            --filter "Category=PostgresIntegration" \
+            --results-directory TestResults/postgres \
+            --logger "trx;LogFileName=postgres.trx" \
+            --logger "console;verbosity=normal"
+
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          trx_path = "TestResults/postgres/postgres.trx"
+          if not os.path.exists(trx_path):
+              raise SystemExit("ERROR: Expected postgres.trx report was not generated.")
+          tree = ET.parse(trx_path)
+          root = tree.getroot()
+          ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
+          counters = root.find(".//t:Counters", ns)
+          if counters is None:
+              raise SystemExit("ERROR: Missing Counters in postgres.trx.")
+          total = int(counters.attrib.get("total", "0"))
+          executed = int(counters.attrib.get("executed", "0"))
+          passed = int(counters.attrib.get("passed", "0"))
+          failed = int(counters.attrib.get("failed", "0"))
+          not_executed = total - executed
+          print(f"PostgresIntegration summary: total={total}, executed={executed}, passed={passed}, skipped={not_executed}, failed={failed}")
+          if total == 0 or not_executed == 0 or executed != 0 or passed != 0 or failed != 0:
+              raise SystemExit("ERROR: Expected all PostgresIntegration tests to report as Skipped (not passed/executed) when PREMISUS_PG_TEST_CONNECTION is unset.")
+          summary_file = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_file:
+              with open(summary_file, "a", encoding="utf-8") as fh:
+                  fh.write("### PostgreSQL Integration Tests (CI)\n")
+                  fh.write(f"- Status: **Skipped by design** (`PREMISUS_PG_TEST_CONNECTION` unset in CI)\n")
+                  fh.write(f"- Reported counts: `{total}` total, `{not_executed}` skipped, `{passed}` passed, `{failed}` failed\n")
+          PY
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-results
+          path: TestResults/
+          retention-days: 14
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and validate backend Docker image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: RentalAPI
+          file: RentalAPI/Dockerfile
+          push: false
+          load: true
+          tags: prmisus360-api:ci-${{ github.sha }}
+          cache-from: type=gha,scope=backend-api
+          cache-to: type=gha,scope=backend-api,mode=max
+
+      - name: Validate built Docker image metadata
+        run: |
+          docker image inspect prmisus360-api:ci-${{ github.sha }} --format 'User={{.Config.User}} ExposedPorts={{.Config.ExposedPorts}}'
+          IMAGE_USER="$(docker image inspect prmisus360-api:ci-${{ github.sha }} --format '{{.Config.User}}')"
+          if [ -z "$IMAGE_USER" ] || [ "$IMAGE_USER" = "0" ] || [ "$IMAGE_USER" = "root" ]; then
+            echo "ERROR: Container must run as non-root user, got '$IMAGE_USER'"
+            exit 1
+          fi

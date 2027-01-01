@@ -2,9 +2,9 @@
 
 This directory (`API/Rental/deploy/`) holds the production Docker Compose stack, Nginx reverse-proxy templates, and runtime environment template for **Prmisus360** (.NET 8 API + Angular 21 SPA + optional self-hosted PostgreSQL 17).
 
-> **Important Scope Notice:**
-> - **No backup automation or CI/CD workflows exist here yet** — encrypted off-server `pg_dump` backups, restore automation, and GitHub Actions pipelines belong to **Phase 7**.
-> - **Persistent volumes are NOT backups.** Never rely solely on `prmisus_pgdata` or `prmisus_photos` without verified off-server backups.
+> **Scope & Phase 7 Backup Integration:**
+> - **Automated CI/CD and PostgreSQL backup/restore tooling are now included:** see `API/Rental/.github/workflows/`, `UI/Rental_UI/.github/workflows/`, and [`backup/README.md`](backup/README.md).
+> - **Persistent volumes are NOT backups.** Enable `backup_postgres.sh` + Cloudflare R2 off-site storage (`prmisus-pg-backup.timer`) on any live server rather than relying solely on `prmisus_pgdata` or `prmisus_photos`.
 
 ---
 
@@ -123,6 +123,7 @@ docker compose -f docker-compose.prod.yml -f docker-compose.postgres.yml up -d
 
 ---
 
-## 8. Image Updates & Vulnerability Scanning (Manual Until Phase 7)
+## 8. Image Updates, GHCR Registry & Automated Backups (Phase 7)
 
-- Periodically rebuild pinned `8.0-bookworm-slim` / `node:22-alpine` / `nginxinc/nginx-unprivileged:1.27-alpine` / `postgres:17-bookworm` base images (`docker compose build --pull`), scan images locally with Trivy or `docker scout cves`, verify `/health/live` and `/health/ready`, and roll forward cleanly. Automated CI/CD image builds and encrypted off-server `pg_dump` backup/restore jobs will be implemented in **Phase 7**.
+- **CI & GHCR Publishing:** Pull requests and pushes validate builds/tests via GitHub Actions (`ci.yml`), while `main` and `v*.*.*` release tags publish immutable `ghcr.io/<owner-lowercase>/prmisus360-api` and `ghcr.io/<owner-lowercase>/prmisus360-web` images (`publish-ghcr.yml`). Pin `API_IMAGE` and `WEB_IMAGE` in `.env` to specific immutable `sha-<short>` or version tags (avoid `:latest`) for predictable upgrades and fast rollbacks (`docker compose ... pull && up -d --no-build`).
+- **Automated Backups & Disaster Recovery:** Configure `deploy/backup/backup.env.example` -> `/etc/prmisus360/backup.env` and enable `prmisus-pg-backup.timer` on the VPS for encrypted custom-format `pg_dump` archives, SHA-256 verification, and Cloudflare R2 off-site storage. See [`backup/README.md`](backup/README.md) and `docs/deployment/Phase7_CICD_Backups_And_Disaster_Recovery.md`.

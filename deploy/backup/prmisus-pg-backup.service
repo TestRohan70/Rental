@@ -1,0 +1,17 @@
+[Unit]
+Description=Prmisus360 Encrypted PostgreSQL 17 Backup
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/opt/prmisus360/API/Rental/deploy/backup/backup_postgres.sh --env-file /etc/prmisus360/backup.env
+StandardOutput=journal
+StandardError=journal
+ProtectSystem=strict
+ReadWritePaths=/var/backups/prmisus360 /var/log/prmisus360
+PrivateTmp=true
+NoNewPrivileges=true

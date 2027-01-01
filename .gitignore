@@ -40,6 +40,12 @@ docker-compose*.override.yml
 *.keystore
 *.bak
 *.dump
+*.age
+*.agekey
+*.gpg
+*.enc
+*.sha256
+deploy/backup/work/
 RentalAPI/RentalAPI/App_Data/uploads/
 RentalAPI/RentalAPI/wwwroot/uploads/
 deploy/nginx/certs/*
