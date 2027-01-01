@@ -8,7 +8,9 @@ using Premisus.Application.Features.VisitorManagement.Interfaces;
 using Premisus.Application.Features.VisitorManagement.Services;
 using Premisus.Domain.Constants;
 using Premisus.Domain.Entities;
+using Premisus.Domain.Exceptions;
 using Premisus.Infrastructure.Identity;
+using Premisus.Infrastructure.Options;
 using Premisus.Infrastructure.Persistence;
 using Premisus.Infrastructure.Persistence.Repositories;
 using Xunit;
@@ -32,15 +34,19 @@ public class VisitorWorkflowTests
     private sealed class NoOpPhotoStorageService : IPhotoStorageService
     {
         public int Saves { get; private set; }
-        public Task<string?> SaveAsync(FileUploadPayload? file, CancellationToken cancellationToken = default)
+        public Task<PhotoUploadResult?> SaveAsync(PhotoUploadRequest? request, CancellationToken cancellationToken = default)
         {
             Saves++;
-            return Task.FromResult<string?>(null);
+            return Task.FromResult<PhotoUploadResult?>(null);
         }
 
-        public (Stream Stream, string ContentType)? OpenRead(string fileName) => null;
+        public Task<PhotoReadResult?> OpenReadAsync(string storedKeyOrPath, CancellationToken cancellationToken = default) =>
+            Task.FromResult<PhotoReadResult?>(null);
 
-        public Task DeleteAsync(string? storedPath, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task<string?> GetReadUrlAsync(string? storedKeyOrPath, CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>(null);
+
+        public Task DeleteAsync(string? storedKeyOrPath, CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
     private sealed class NoOpAppLogger<T> : IAppLogger<T>
@@ -112,7 +118,9 @@ public class VisitorWorkflowTests
         return db;
     }
 
-    private static (VisitorWorkflowService Workflow, VisitorQueryService Query) CreateServices(AppDbContext db)
+    private static (VisitorWorkflowService Workflow, VisitorQueryService Query) CreateServices(
+        AppDbContext db,
+        IOtpAttemptTracker? otpAttemptTracker = null)
     {
         var repo = new VisitorRepository(db);
         var uow = new EfUnitOfWork(db);
@@ -122,7 +130,8 @@ public class VisitorWorkflowTests
             new PasswordHasherService(),
             new NoOpPhotoStorageService(),
             new NoOpNotificationService(),
-            new NoOpAppLogger<VisitorWorkflowService>());
+            new NoOpAppLogger<VisitorWorkflowService>(),
+            otpAttemptTracker: otpAttemptTracker ?? new InMemoryOtpAttemptTracker());
         var query = new VisitorQueryService(repo);
         return (workflow, query);
     }
@@ -191,5 +200,55 @@ public class VisitorWorkflowTests
 
         var updated = await db.VisitorRequests.Include(r => r.Status).FirstAsync(r => r.Id == created.VisitorRequestId);
         updated.Status!.Code.Should().Be(VisitorStatusConstants.Expired);
+    }
+
+    [Fact]
+    public async Task VerifyOtp_LocksOutAfterMaxFailedAttempts_AndBlocksValidOtpDuringLockout()
+    {
+        await using var db = SeedDb();
+        var tracker = new InMemoryOtpAttemptTracker(Microsoft.Extensions.Options.Options.Create(new VisitorOtpOptions { MaxFailedAttempts = 3, LockoutMinutes = 15 }));
+        var (workflow, _) = CreateServices(db, tracker);
+
+        var created = await workflow.CreatePlannedAsync(101, new CreatePlannedVisitorRequestDto { VisitorName = "Eve" });
+        var wrongOtp = created.Otp == "000000" ? "111111" : "000000";
+
+        await FluentActions.Invoking(() => workflow.VerifyOtpAsync(201, new VerifyOtpDto { VisitorRequestId = created.VisitorRequestId, Otp = wrongOtp }))
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("Invalid OTP entered.");
+        await FluentActions.Invoking(() => workflow.VerifyOtpAsync(201, new VerifyOtpDto { VisitorRequestId = created.VisitorRequestId, Otp = wrongOtp }))
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("Invalid OTP entered.");
+
+        // 3rd failure triggers lockout
+        await FluentActions.Invoking(() => workflow.VerifyOtpAsync(201, new VerifyOtpDto { VisitorRequestId = created.VisitorRequestId, Otp = wrongOtp }))
+            .Should().ThrowAsync<TooManyAttemptsDomainException>();
+
+        // Even the genuine OTP is rejected while locked out
+        await FluentActions.Invoking(() => workflow.VerifyOtpAsync(201, new VerifyOtpDto { VisitorRequestId = created.VisitorRequestId, Otp = created.Otp }))
+            .Should().ThrowAsync<TooManyAttemptsDomainException>();
+
+        // Expired OTP still transitions to Expired even when previously locked out
+        var entity = await db.VisitorRequests.FirstAsync(r => r.Id == created.VisitorRequestId);
+        entity.OTPExpiresAt = DateTime.UtcNow.AddMinutes(-1);
+        await db.SaveChangesAsync();
+
+        await FluentActions.Invoking(() => workflow.VerifyOtpAsync(201, new VerifyOtpDto { VisitorRequestId = created.VisitorRequestId, Otp = created.Otp }))
+            .Should().ThrowAsync<InvalidOperationException>().WithMessage("*expired*");
+    }
+
+    [Fact]
+    public async Task VerifyOtp_ResetsFailedAttemptsOnValidVerification()
+    {
+        await using var db = SeedDb();
+        var tracker = new InMemoryOtpAttemptTracker(Microsoft.Extensions.Options.Options.Create(new VisitorOtpOptions { MaxFailedAttempts = 3, LockoutMinutes = 15 }));
+        var (workflow, _) = CreateServices(db, tracker);
+
+        var created = await workflow.CreatePlannedAsync(101, new CreatePlannedVisitorRequestDto { VisitorName = "Frank" });
+        var wrongOtp = created.Otp == "000000" ? "111111" : "000000";
+
+        await FluentActions.Invoking(() => workflow.VerifyOtpAsync(201, new VerifyOtpDto { VisitorRequestId = created.VisitorRequestId, Otp = wrongOtp }))
+            .Should().ThrowAsync<InvalidOperationException>();
+
+        (await workflow.VerifyOtpAsync(201, new VerifyOtpDto { VisitorRequestId = created.VisitorRequestId, Otp = created.Otp }))
+            .Should().BeTrue();
+        tracker.IsLockedOut(created.VisitorRequestId, DateTime.UtcNow).Should().BeFalse();
     }
 }

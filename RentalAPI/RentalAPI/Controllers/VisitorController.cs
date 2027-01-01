@@ -302,33 +302,47 @@ public class VisitorController : ControllerBase
         return Ok(data);
     }
 
-    [HttpGet("photos/{fileName}")]
+    [HttpGet("photos/{*photoPath}")]
     [AllowAnonymous]
-    public async Task<IActionResult> GetVisitorPhoto(string fileName, [FromQuery] long? exp, [FromQuery] string? sig, CancellationToken cancellationToken)
+    public async Task<IActionResult> GetVisitorPhoto(string photoPath, [FromQuery] long? exp, [FromQuery] string? sig, CancellationToken cancellationToken)
     {
+        var normalizedPath = Premisus.Application.Features.VisitorManagement.Services.VisitorPhotoReference
+            .TryNormalizePersistedReference(photoPath);
+        if (normalizedPath is null)
+        {
+            return NotFound(new { message = "Visitor photo not found." });
+        }
+
         var isAuthenticated = User?.Identity?.IsAuthenticated == true;
         var hasValidSignature = exp.HasValue &&
                                 !string.IsNullOrWhiteSpace(sig) &&
-                                _photoUrlSigner.ValidateSignedRequest(fileName, exp.Value, sig);
+                                _photoUrlSigner.ValidateSignedRequest(normalizedPath, exp.Value, sig);
 
         if (!hasValidSignature && (!isAuthenticated || Request.Query.ContainsKey("sig") || Request.Query.ContainsKey("exp")))
         {
             return Unauthorized(new { message = "Authentication or valid signed token is required to access visitor photos." });
         }
 
-        if (isAuthenticated && !await _queryService.CanReadPhotoAsync(
-                _currentUser.GetRequiredUserId(), fileName, cancellationToken))
+        if (isAuthenticated)
+        {
+            if (!await _queryService.CanReadPhotoAsync(_currentUser.GetRequiredUserId(), normalizedPath, cancellationToken))
+            {
+                return NotFound(new { message = "Visitor photo not found." });
+            }
+        }
+        else if (!await _queryService.PhotoExistsAsync(normalizedPath, cancellationToken))
         {
             return NotFound(new { message = "Visitor photo not found." });
         }
 
-        var fileResult = _photoStorage.OpenRead(fileName);
+        var fileResult = await _photoStorage.OpenReadAsync(normalizedPath, cancellationToken);
         if (fileResult is null)
         {
             return NotFound(new { message = "Visitor photo not found." });
         }
 
         Response.Headers["Cache-Control"] = "private, no-store";
-        return File(fileResult.Value.Stream, fileResult.Value.ContentType);
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+        return File(fileResult.Stream, fileResult.ContentType);
     }
 }

@@ -1,5 +1,8 @@
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Premisus.Application.Common.Interfaces;
+using Premisus.Infrastructure.Options;
 using System;
 
 namespace Premisus.Infrastructure.Identity;
@@ -7,6 +10,17 @@ namespace Premisus.Infrastructure.Identity;
 public sealed class PasswordHasherService : IPasswordHasherService
 {
     private readonly PasswordHasher<object> _identityHasher = new();
+    private readonly bool _allowLegacyPlaintextPasswordUpgrade;
+
+    public PasswordHasherService()
+        : this(Microsoft.Extensions.Options.Options.Create(new AuthenticationOptions()))
+    {
+    }
+
+    public PasswordHasherService(IOptions<AuthenticationOptions> authOptions)
+    {
+        _allowLegacyPlaintextPasswordUpgrade = authOptions?.Value?.AllowLegacyPlaintextPasswordUpgrade ?? true;
+    }
 
     public string HashPassword(string password)
     {
@@ -25,32 +39,18 @@ public sealed class PasswordHasherService : IPasswordHasherService
             return false;
         }
 
-        if (hashedPassword.StartsWith("$2", StringComparison.Ordinal))
+        if (VerifyStrictHash(hashedPassword, providedPassword))
         {
-            try
-            {
-                return BCrypt.Net.BCrypt.Verify(providedPassword, hashedPassword);
-            }
-            catch
-            {
-                return false;
-            }
+            return true;
         }
 
-        if (hashedPassword.StartsWith("AQAAAA", StringComparison.Ordinal))
+        if (!RequiresBcryptUpgrade(hashedPassword) || !_allowLegacyPlaintextPasswordUpgrade)
         {
-            try
-            {
-                var result = _identityHasher.VerifyHashedPassword(new object(), hashedPassword, providedPassword);
-                return result != PasswordVerificationResult.Failed;
-            }
-            catch
-            {
-                return false;
-            }
+            return false;
         }
 
-        // Preserve legacy unhashed comparison compatibility until Phase 4 migration
+        // Controlled legacy plaintext comparison strictly for one-time rehash-on-success in AuthService
+        // until live database audit confirms zero active unhashed SysmUser passwords remain.
         return string.Equals(hashedPassword, providedPassword, StringComparison.Ordinal);
     }
 

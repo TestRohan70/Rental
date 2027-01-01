@@ -3,16 +3,24 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Premisus.Application.Common.Models;
+using Premisus.Application.Features.ResidentManagement.DTOs;
+using Premisus.Application.Features.SecurityManagement.DTOs;
+using Premisus.Application.Features.SocietyManagement.DTOs;
 using Premisus.Domain.Common;
 using Premisus.Domain.Exceptions;
+using Premisus.Infrastructure.Identity;
 using Premisus.Infrastructure.Options;
+using Premisus.Infrastructure.Persistence;
 using Premisus.Infrastructure.Storage;
 using RentalAPI.BuildingBlocks.Infrastructure;
+using RentalAPI.Extensions;
+using System.ComponentModel.DataAnnotations;
 using System.Text;
 using System.Text.Json;
 using Xunit;
@@ -91,7 +99,7 @@ public class SecurityAndErrorHandlingTests
     [Fact]
     public void HmacPhotoUrlSigner_ValidatesSignatureAndRejectsTamperingOrTraversal()
     {
-        var opts = Options.Create(new JwtSettings { Key = "UnitTestSecretKeyForPhotoSigningAtLeast32Bytes!" });
+        var opts = Options.Create(new PhotoStorageOptions { SigningKey = "UnitTestDedicatedPhotoSigningSecret32BytesLong!" });
         var signer = new HmacPhotoUrlSigner(opts);
 
         var signed = signer.SignPhotoPath("/uploads/visitors/abc123.jpg")!;
@@ -123,42 +131,53 @@ public class SecurityAndErrorHandlingTests
     }
 
     [Fact]
-    public async Task VisitorPhotoStorageService_ValidatesMagicBytes_AndDeletesSafely()
+    public async Task LocalPhotoStorageService_ValidatesMagicBytes_AndDeletesSafely()
     {
         var contentRoot = Path.Combine(Path.GetTempPath(), $"c_{Guid.NewGuid():N}");
-        var options = Options.Create(new PhotoStorageOptions
+        var localRoot = Path.Combine(Path.GetTempPath(), $"p_{Guid.NewGuid():N}");
+        var photoOptions = Options.Create(new PhotoStorageOptions
         {
+            SigningKey = "UnitTestDedicatedPhotoSigningSecret32BytesLong!",
             ContentRootPath = contentRoot,
             WebRootPath = Path.Combine(Path.GetTempPath(), $"w_{Guid.NewGuid():N}")
         });
-        var service = new VisitorPhotoStorageService(options);
+        var localOptions = Options.Create(new LocalStorageOptions { RootPath = localRoot });
+        var signer = new HmacPhotoUrlSigner(photoOptions);
+        var fallback = new LegacyLocalPhotoFallback(photoOptions, localOptions, signer);
+        var service = new LocalPhotoStorageService(photoOptions, localOptions, signer, fallback);
 
         try
         {
             var fakeBytes = Encoding.UTF8.GetBytes("this is not a jpeg image");
             var payload = new FileUploadPayload(new MemoryStream(fakeBytes), "evil.jpg", "image/jpeg", fakeBytes.Length);
-            Func<Task> actCore = () => service.SaveAsync(payload);
+            Func<Task> actCore = () => service.SaveAsync(new PhotoUploadRequest(payload, SocietyId: 8));
             await actCore.Should().ThrowAsync<InvalidOperationException>().WithMessage("*valid JPG, PNG, or WEBP*");
 
             var validPng = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03, 0x04 };
             var pngPayload = new FileUploadPayload(new MemoryStream(validPng), "ok.png", "image/png", validPng.Length);
-            var storedPath = await service.SaveAsync(pngPayload);
-            storedPath.Should().StartWith("/uploads/visitors/");
+            var storedResult = await service.SaveAsync(new PhotoUploadRequest(pngPayload, SocietyId: 8));
+            storedResult.Should().NotBeNull();
+            storedResult!.ObjectKey.Should().MatchRegex(@"^societies/8/visitors/\d{4}/\d{2}/[0-9a-f]{32}\.png$");
 
-            var fileName = Path.GetFileName(storedPath!);
-            using (var opened = service.OpenRead(fileName)!.Value.Stream)
+            using (var opened = await service.OpenReadAsync(storedResult.ObjectKey))
             {
-                opened.Length.Should().Be(validPng.Length);
+                opened.Should().NotBeNull();
+                opened!.ContentType.Should().Be("image/png");
+                opened.Stream.Length.Should().Be(validPng.Length);
             }
 
-            await service.DeleteAsync(storedPath);
-            service.OpenRead(fileName).Should().BeNull();
+            await service.DeleteAsync(storedResult.ObjectKey);
+            (await service.OpenReadAsync(storedResult.ObjectKey)).Should().BeNull();
         }
         finally
         {
             if (Directory.Exists(contentRoot))
             {
                 Directory.Delete(contentRoot, recursive: true);
+            }
+            if (Directory.Exists(localRoot))
+            {
+                Directory.Delete(localRoot, recursive: true);
             }
         }
     }
@@ -248,5 +267,160 @@ public class SecurityAndErrorHandlingTests
 
         var json = JsonSerializer.Serialize(new { createdDate = fromUnspecified });
         json.Should().Contain("2026-12-28T14:30:00Z");
+    }
+
+    [Fact]
+    public void ValidateRuntimeConfiguration_RejectsMissingConnectionStringAndProductionErrorDetail_AndAppDbContextRejectsUnconfiguredFallback()
+    {
+        var prodEnv = new TestWebHostEnv { EnvironmentName = Environments.Production };
+
+        var missingConn = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DatabaseProvider"] = "PostgreSQL",
+                ["ConnectionStrings:PostgreSqlConnection"] = ""
+            })
+            .Build();
+
+        FluentActions.Invoking(() => ServiceExtensions.ValidateRuntimeConfiguration(missingConn, prodEnv))
+            .Should().Throw<InvalidOperationException>().WithMessage("*PostgreSqlConnection*");
+
+        var errorDetailConn = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DatabaseProvider"] = "PostgreSQL",
+                ["ConnectionStrings:PostgreSqlConnection"] = "Host=localhost;Database=premisus;Username=app;Include Error Detail=true"
+            })
+            .Build();
+
+        FluentActions.Invoking(() => ServiceExtensions.ValidateRuntimeConfiguration(errorDetailConn, prodEnv))
+            .Should().Throw<InvalidOperationException>().WithMessage("*Include Error Detail*");
+
+        var validProd = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DatabaseProvider"] = "PostgreSQL",
+                ["ConnectionStrings:PostgreSqlConnection"] = "Host=postgres;Database=premisus;Username=app;SSL Mode=Require",
+                ["Cors:AllowedOrigins:0"] = "https://app.prmisus360.com",
+                ["PhotoStorage:SigningKey"] = "ProductionDedicatedPhotoSigningKey32BytesMin!"
+            })
+            .Build();
+
+        FluentActions.Invoking(() => ServiceExtensions.ValidateRuntimeConfiguration(validProd, prodEnv))
+            .Should().NotThrow();
+
+        var missingCorsProd = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DatabaseProvider"] = "PostgreSQL",
+                ["ConnectionStrings:PostgreSqlConnection"] = "Host=postgres;Database=premisus;Username=app;SSL Mode=Require"
+            })
+            .Build();
+
+        FluentActions.Invoking(() => ServiceExtensions.ValidateRuntimeConfiguration(missingCorsProd, prodEnv))
+            .Should().Throw<InvalidOperationException>().WithMessage("*Cors:AllowedOrigins*");
+
+        var wildcardCorsProd = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DatabaseProvider"] = "PostgreSQL",
+                ["ConnectionStrings:PostgreSqlConnection"] = "Host=postgres;Database=premisus;Username=app;SSL Mode=Require",
+                ["Cors:AllowedOrigins:0"] = "*"
+            })
+            .Build();
+
+        FluentActions.Invoking(() => ServiceExtensions.ValidateRuntimeConfiguration(wildcardCorsProd, prodEnv))
+            .Should().Throw<InvalidOperationException>().WithMessage("*wildcard*");
+
+        var invalidOtpConfig = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["DatabaseProvider"] = "PostgreSQL",
+                ["ConnectionStrings:PostgreSqlConnection"] = "Host=postgres;Database=premisus;Username=app;SSL Mode=Require",
+                ["Cors:AllowedOrigins:0"] = "https://app.prmisus360.com",
+                ["VisitorOtp:MaxFailedAttempts"] = "0"
+            })
+            .Build();
+
+        FluentActions.Invoking(() => ServiceExtensions.ValidateRuntimeConfiguration(invalidOtpConfig, prodEnv))
+            .Should().Throw<InvalidOperationException>().WithMessage("*VisitorOtp*");
+
+        using var unconfiguredDb = new AppDbContext();
+        FluentActions.Invoking(() => _ = unconfiguredDb.Model)
+            .Should().Throw<InvalidOperationException>().WithMessage("*not configured*");
+    }
+
+    [Fact]
+    public void PasswordHasherService_StrictFlagControlsLegacyPlaintextCompatibility()
+    {
+        var strictHasher = new PasswordHasherService(Options.Create(new AuthenticationOptions { AllowLegacyPlaintextPasswordUpgrade = false }));
+        var migrationHasher = new PasswordHasherService(Options.Create(new AuthenticationOptions { AllowLegacyPlaintextPasswordUpgrade = true }));
+
+        strictHasher.VerifyPassword("PlainTextLegacyPassword", "PlainTextLegacyPassword").Should().BeFalse();
+        migrationHasher.VerifyPassword("PlainTextLegacyPassword", "PlainTextLegacyPassword").Should().BeTrue();
+
+        var bcrypt = strictHasher.HashPassword("StrongPass@1");
+        strictHasher.VerifyPassword(bcrypt, "StrongPass@1").Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task InMemoryOtpAttemptTracker_LocksAfterMaxAttempts_ResetsAfterExpiryAndSuccess_AndHandlesConcurrency()
+    {
+        var tracker = new InMemoryOtpAttemptTracker(Options.Create(new VisitorOtpOptions { MaxFailedAttempts = 3, LockoutMinutes = 10 }));
+        var now = new DateTime(2027, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+
+        tracker.IsLockedOut(42, now).Should().BeFalse();
+        tracker.RecordFailedAttempt(42, now).Should().Be((false, 1));
+        tracker.RecordFailedAttempt(42, now.AddSeconds(5)).Should().Be((false, 2));
+        tracker.RecordFailedAttempt(42, now.AddSeconds(10)).Should().Be((true, 3));
+        tracker.IsLockedOut(42, now.AddMinutes(5)).Should().BeTrue();
+
+        // After lockout duration expires, counter resets cleanly
+        tracker.IsLockedOut(42, now.AddMinutes(11)).Should().BeFalse();
+        tracker.RecordFailedAttempt(42, now.AddMinutes(11)).Should().Be((false, 1));
+
+        // Reset clears attempt counter
+        tracker.Reset(42);
+        tracker.RecordFailedAttempt(42, now.AddMinutes(11)).Should().Be((false, 1));
+
+        // Concurrent failures serialize safely on the same request ID
+        var concurrentTracker = new InMemoryOtpAttemptTracker(Options.Create(new VisitorOtpOptions { MaxFailedAttempts = 5, LockoutMinutes = 15 }));
+        var results = await Task.WhenAll(Enumerable.Range(0, 8)
+            .Select(_ => Task.Run(() => concurrentTracker.RecordFailedAttempt(99, now))));
+        results.Count(r => r.IsLockedOut).Should().BeGreaterThanOrEqualTo(4);
+        concurrentTracker.IsLockedOut(99, now.AddMinutes(1)).Should().BeTrue();
+    }
+
+    [Fact]
+    public void UserCreationDtos_EnforceMinimumAndMaximumPasswordLength_AndValidEmail()
+    {
+        static IList<ValidationResult> Validate(object dto)
+        {
+            var results = new List<ValidationResult>();
+            Validator.TryValidateObject(dto, new ValidationContext(dto), results, validateAllProperties: true);
+            return results;
+        }
+
+        Validate(new CreateResidentDto { Name = "A", Email = "bad-email", Role = "Resident", Password = "123" })
+            .Should().Contain(r => r.ErrorMessage!.Contains("at least 6"))
+            .And.Contain(r => r.MemberNames.Contains(nameof(CreateResidentDto.Email)));
+
+        Validate(new CreateResidentUserDto { Name = "A", Email = "a@test.local", Password = "short", SocietyWingFlatConfigId = 1 })
+            .Should().ContainSingle(r => r.ErrorMessage!.Contains("at least 6"));
+
+        Validate(new CreateSecurityUserDto { Name = "Guard", Email = "g@test.local", Password = new string('x', 129) })
+            .Should().ContainSingle(r => r.ErrorMessage!.Contains("128"));
+
+        Validate(new RegisterSecurityStaffDto { Name = "Guard", Email = "g@test.local", Password = "12345" })
+            .Should().ContainSingle(r => r.ErrorMessage!.Contains("at least 6"));
+
+        Validate(new PmAdminAccountCreateDto { SocietyID = 1, Name = "Adm", Email = "a@test.local", Username = "adm", Password = "123" })
+            .Should().ContainSingle(r => r.ErrorMessage!.Contains("at least 6"));
+
+        Validate(new CreateSocietyAdminDto { SocietyId = 1, UserName = "adm", Email = "a@test.local", Password = "123" })
+            .Should().ContainSingle(r => r.ErrorMessage!.Contains("at least 6"));
+
+        Validate(new CreateResidentUserDto { Name = "A", Email = "a@test.local", Password = "Password@1", SocietyWingFlatConfigId = 1 })
+            .Should().BeEmpty();
     }
 }

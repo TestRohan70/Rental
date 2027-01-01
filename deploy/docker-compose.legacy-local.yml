@@ -1,0 +1,11 @@
+# Optional override: mounts existing pre-Phase-5 local visitor photo directories READ-ONLY
+# into the API container so LegacyLocalPhotoFallback continues serving historical /uploads/visitors/*
+# files even when PhotoStorage__Provider is set to S3 or AzureBlob.
+# Usage:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.legacy-local.yml --env-file .env up -d
+
+services:
+  api:
+    volumes:
+      - ${LEGACY_APPDATA_PATH:-../RentalAPI/RentalAPI/App_Data/uploads/visitors}:/app/App_Data/uploads/visitors:ro
+      - ${LEGACY_WWWROOT_PATH:-../RentalAPI/RentalAPI/wwwroot/uploads/visitors}:/app/wwwroot/uploads/visitors:ro

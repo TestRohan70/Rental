@@ -5,6 +5,7 @@ using Premisus.Application.Features.ResidentManagement.Interfaces;
 using Premisus.Domain.Common;
 using Premisus.Domain.Constants;
 using Premisus.Domain.Entities;
+using Premisus.Domain.Exceptions;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -109,11 +110,61 @@ public sealed class ResidentService : IResidentService
         return MapSummaryDto(resident);
     }
 
-    public async Task<ResidentResponseDto> RegisterAsync(
+    public Task<ResidentResponseDto> RegisterAsync(
         CreateResidentDto dto,
+        CancellationToken cancellationToken = default) =>
+        RegisterCoreAsync(dto, tenant: null, cancellationToken);
+
+    public Task<ResidentResponseDto> RegisterAsync(
+        CreateResidentDto dto,
+        TenantResolution tenant,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(tenant);
+        return RegisterCoreAsync(dto, tenant, cancellationToken);
+    }
+
+    private async Task<ResidentResponseDto> RegisterCoreAsync(
+        CreateResidentDto dto,
+        TenantResolution? tenant,
+        CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(dto);
+
+        if (tenant is not null && !tenant.IsGlobalAdmin)
+        {
+            if (!tenant.SocietyId.HasValue || tenant.SocietyId.Value <= 0)
+            {
+                throw new ForbiddenDomainException("A valid society context is required to register a resident.");
+            }
+
+            if (dto.SocietyId.HasValue && dto.SocietyId.Value != tenant.SocietyId.Value)
+            {
+                throw new ForbiddenDomainException("You cannot register residents for another society.");
+            }
+        }
+
+        if (dto.SocietyWingFlatConfigId.HasValue && dto.SocietyWingFlatConfigId.Value <= 0)
+        {
+            throw new ArgumentException("Selected flat configuration is invalid.");
+        }
+
+        FlatConfigSummary? config = null;
+        if (dto.SocietyWingFlatConfigId.HasValue)
+        {
+            config = await _repository.GetActiveFlatConfigSummaryAsync(dto.SocietyWingFlatConfigId.Value, cancellationToken)
+                ?? throw new InvalidOperationException("Selected flat configuration is invalid or inactive.");
+
+            if (tenant is not null && !tenant.IsGlobalAdmin && config.SocietyId != tenant.SocietyId!.Value)
+            {
+                throw new ForbiddenDomainException("You can only register residents in your assigned society.");
+            }
+
+            if (dto.SocietyId.HasValue && config.SocietyId != dto.SocietyId.Value)
+            {
+                throw new InvalidOperationException("Selected flat configuration does not belong to the specified society.");
+            }
+        }
 
         var email = dto.Email.Trim();
 
@@ -153,12 +204,30 @@ public sealed class ResidentService : IResidentService
             await _repository.AddResidentAsync(createdResident, innerCt);
             await _unitOfWork.SaveChangesAsync(innerCt);
 
+            if (config is not null)
+            {
+                var mapping = new ResidentFlatMapping
+                {
+                    ResidentId = createdResident.Id,
+                    SocietyWingFlatConfigId = config.Id,
+                    OwnershipType = "Owner",
+                    IsPrimary = false,
+                    StartDate = DateTime.UtcNow,
+                    IsActive = true
+                };
+
+                await _repository.AddResidentFlatMappingAsync(mapping, innerCt);
+                await _unitOfWork.SaveChangesAsync(innerCt);
+            }
+
             return createdResident;
         }, cancellationToken);
 
         await _notificationService.CreateResidentRegistrationNotification(resident);
 
-        return MapSummaryDto(resident);
+        var result = MapSummaryDto(resident);
+        result.SocietyId = config?.SocietyId;
+        return result;
     }
 
     public async Task<ResidentResponseDto> RegisterResidentByAdminAsync(

@@ -9,6 +9,7 @@ namespace Premisus.Infrastructure.Persistence.Repositories;
 
 /// <summary>
 /// Read-only EF Core implementation for public society structure lookups.
+/// Filters inactive societies, wings, floors, and flat configurations cleanly.
 /// </summary>
 public sealed class PublicSocietyQueryRepository : IPublicSocietyQueryRepository
 {
@@ -25,7 +26,7 @@ public sealed class PublicSocietyQueryRepository : IPublicSocietyQueryRepository
     {
         return await _context.PmAccounts
             .AsNoTracking()
-            .Where(s => s.Code == trimmedCode)
+            .Where(s => s.IsActive && s.Code == trimmedCode)
             .Select(s => new PublicSocietyLookupDto(s.ID, s.Code, s.SocName))
             .FirstOrDefaultAsync(cancellationToken);
     }
@@ -36,7 +37,13 @@ public sealed class PublicSocietyQueryRepository : IPublicSocietyQueryRepository
     {
         return await _context.PmSocietyWingFlatConfigs
             .AsNoTracking()
-            .Where(c => c.SocietyId == societyId && c.IsActive && c.Wing != null)
+            .Where(c =>
+                c.SocietyId == societyId &&
+                c.IsActive &&
+                c.Society != null &&
+                c.Society.IsActive &&
+                c.Wing != null &&
+                c.Wing.IsActive)
             .Select(c => c.Wing!)
             .Distinct()
             .OrderBy(w => w.Name)
@@ -51,7 +58,12 @@ public sealed class PublicSocietyQueryRepository : IPublicSocietyQueryRepository
     {
         return await _context.FloorMasters
             .AsNoTracking()
-            .Where(c => c.SocietyID == societyId && c.WingID == wingId && c.IsActive)
+            .Where(c =>
+                c.SocietyID == societyId &&
+                c.WingID == wingId &&
+                c.IsActive &&
+                _context.PmAccounts.Any(s => s.ID == societyId && s.IsActive) &&
+                _context.WingMasters.Any(w => w.Id == wingId && w.SocietyID == societyId && w.IsActive))
             .Select(c => new PublicFloorDto(c.Id, c.Name, c.SocietyID ?? societyId))
             .ToListAsync(cancellationToken);
     }
@@ -64,7 +76,17 @@ public sealed class PublicSocietyQueryRepository : IPublicSocietyQueryRepository
     {
         return await _context.PmSocietyWingFlatConfigs
             .AsNoTracking()
-            .Where(c => c.SocietyId == societyId && c.WingId == wingId && c.FloorId == floorId && c.IsActive)
+            .Where(c =>
+                c.SocietyId == societyId &&
+                c.WingId == wingId &&
+                c.FloorId == floorId &&
+                c.IsActive &&
+                c.Society != null &&
+                c.Society.IsActive &&
+                c.Wing != null &&
+                c.Wing.IsActive &&
+                c.Floor != null &&
+                c.Floor.IsActive)
             .OrderBy(c => c.Floor != null ? c.Floor.Name : string.Empty)
             .Select(c => new PublicFlatConfigDto(
                 c.Id,

@@ -55,7 +55,8 @@ public partial class AppDbContext : DbContext
     {
         if (!optionsBuilder.IsConfigured)
         {
-            optionsBuilder.UseSqlServer("Server=(localdb)\\MyLocalDB;Database=Premisus_DB;Trusted_Connection=True;TrustServerCertificate=True;");
+            throw new InvalidOperationException(
+                "AppDbContext is not configured. Supply DbContextOptions through dependency injection or explicit options builder.");
         }
     }
 

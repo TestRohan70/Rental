@@ -68,7 +68,8 @@ public class ResidentController : ControllerBase
             return BadRequest(ModelState);
         }
 
-        var result = await _residentService.RegisterAsync(dto);
+        var tenant = await _tenantContext.ResolveAsync();
+        var result = await _residentService.RegisterAsync(dto, tenant);
         return Ok(result);
     }
 

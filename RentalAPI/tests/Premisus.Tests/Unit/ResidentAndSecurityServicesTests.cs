@@ -757,4 +757,51 @@ public class ResidentAndSecurityServicesTests
         owner4Map.IsPrimary.Should().BeTrue();
         owner3Map.IsPrimary.Should().BeFalse();
     }
+
+    [Fact]
+    public async Task ResidentService_RegisterAsyncWithTenantContext_EnforcesSocietyIsolationAndGlobalAdminAccess()
+    {
+        var repo = new FakeResidentRepository();
+        repo.FlatConfigs[1] = new FlatConfigSummary(1, 1, 10, 20, 30);
+        repo.FlatConfigs[2] = new FlatConfigSummary(2, 2, 11, 21, 31);
+        var uow = new FakeUnitOfWork();
+        var sut = new ResidentService(repo, uow, new FakePasswordHasher(), new FakeNotificationService());
+
+        var adminSoc1 = new Premisus.Application.Common.Interfaces.TenantResolution(false, 1, AppRoles.SocietyAdmin, 2);
+        var missingTenant = new Premisus.Application.Common.Interfaces.TenantResolution(false, null, AppRoles.SocietyAdmin, 2);
+        var superAdmin = new Premisus.Application.Common.Interfaces.TenantResolution(true, null, AppRoles.SuperAdmin, 1);
+
+        // Missing tenant context blocked
+        await FluentActions.Invoking(() => sut.RegisterAsync(new CreateResidentDto
+        {
+            Name = "NoSoc", Email = "nosoc@test.local", Role = "Resident", Password = "Password@1"
+        }, missingTenant)).Should().ThrowAsync<Premisus.Domain.Exceptions.ForbiddenDomainException>();
+
+        // Cross-society SocietyId rejected
+        await FluentActions.Invoking(() => sut.RegisterAsync(new CreateResidentDto
+        {
+            Name = "CrossSoc", Email = "cross1@test.local", Role = "Resident", Password = "Password@1", SocietyId = 2
+        }, adminSoc1)).Should().ThrowAsync<Premisus.Domain.Exceptions.ForbiddenDomainException>();
+
+        // Cross-society FlatConfig rejected
+        await FluentActions.Invoking(() => sut.RegisterAsync(new CreateResidentDto
+        {
+            Name = "CrossFlat", Email = "cross2@test.local", Role = "Resident", Password = "Password@1", SocietyWingFlatConfigId = 2
+        }, adminSoc1)).Should().ThrowAsync<Premisus.Domain.Exceptions.ForbiddenDomainException>();
+
+        // Same-society flat config creates resident + flat mapping in Society 1
+        var sameSociety = await sut.RegisterAsync(new CreateResidentDto
+        {
+            Name = "SameSoc", Email = "same1@test.local", Role = "Resident", Password = "Password@1", SocietyWingFlatConfigId = 1
+        }, adminSoc1);
+        sameSociety.SocietyId.Should().Be(1);
+        repo.Mappings.Should().ContainSingle(m => m.ResidentId == sameSociety.Id && m.SocietyWingFlatConfigId == 1);
+
+        // SuperAdmin can register globally (any society)
+        var globalRes = await sut.RegisterAsync(new CreateResidentDto
+        {
+            Name = "GlobalSoc2", Email = "global2@test.local", Role = "Resident", Password = "Password@1", SocietyWingFlatConfigId = 2
+        }, superAdmin);
+        globalRes.SocietyId.Should().Be(2);
+    }
 }

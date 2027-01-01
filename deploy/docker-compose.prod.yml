@@ -1,0 +1,130 @@
+# Prmisus360 Production Docker Compose Base Stack (API + Angular Web / Nginx Reverse Proxy)
+# Usage (External Managed PostgreSQL):
+#   docker compose -f docker-compose.prod.yml --env-file .env up -d
+# Usage (Self-Hosted PostgreSQL 17 on same VPS):
+#   docker compose -f docker-compose.prod.yml -f docker-compose.postgres.yml --env-file .env up -d
+# Optional legacy read-only photo mounts when PhotoStorage__Provider is S3 or AzureBlob:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.legacy-local.yml --env-file .env up -d
+
+name: prmisus360
+
+services:
+  api:
+    build:
+      context: ${BACKEND_CONTEXT:-../RentalAPI}
+      dockerfile: Dockerfile
+    image: ${API_IMAGE:-prmisus360-api:1.0.0}
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+      ASPNETCORE_URLS: http://+:8080
+      DatabaseProvider: ${DatabaseProvider:-PostgreSQL}
+      ConnectionStrings__PostgreSqlConnection: ${ConnectionStrings__PostgreSqlConnection:?Set ConnectionStrings__PostgreSqlConnection in .env}
+      Jwt__Key: ${Jwt__Key:?Set Jwt__Key in .env}
+      Jwt__Issuer: ${Jwt__Issuer:-RentalAPI}
+      Jwt__Audience: ${Jwt__Audience:-RentalAPIUsers}
+      Jwt__DurationInMinutes: ${Jwt__DurationInMinutes:-60}
+      Cors__AllowedOrigins__0: ${Cors__AllowedOrigins__0:-https://app.prmisus360.com}
+      ForwardedHeaders__ForwardLimit: ${ForwardedHeaders__ForwardLimit:-2}
+      ForwardedHeaders__KnownNetworks__0: ${ForwardedHeaders__KnownNetworks__0:-172.28.10.0/24}
+      VisitorOtp__MaxFailedAttempts: ${VisitorOtp__MaxFailedAttempts:-5}
+      VisitorOtp__LockoutMinutes: ${VisitorOtp__LockoutMinutes:-15}
+      Authentication__AllowLegacyPlaintextPasswordUpgrade: ${Authentication__AllowLegacyPlaintextPasswordUpgrade:-true}
+      PhotoStorage__Provider: ${PhotoStorage__Provider:-Local}
+      PhotoStorage__SigningKey: ${PhotoStorage__SigningKey:?Set PhotoStorage__SigningKey in .env}
+      PhotoStorage__PresignedUrlExpiryMinutes: ${PhotoStorage__PresignedUrlExpiryMinutes:-10}
+      LocalStorage__RootPath: ${LocalStorage__RootPath:-/var/app-data/prmisus360/photos}
+      S3Storage__ServiceUrl: ${S3Storage__ServiceUrl:-}
+      S3Storage__Region: ${S3Storage__Region:-}
+      S3Storage__BucketName: ${S3Storage__BucketName:-}
+      S3Storage__AccessKey: ${S3Storage__AccessKey:-}
+      S3Storage__SecretKey: ${S3Storage__SecretKey:-}
+      S3Storage__UseIamRole: ${S3Storage__UseIamRole:-false}
+      S3Storage__ForcePathStyle: ${S3Storage__ForcePathStyle:-false}
+      S3Storage__PresignedUrlExpiryMinutes: ${S3Storage__PresignedUrlExpiryMinutes:-10}
+      AzureStorage__ServiceUri: ${AzureStorage__ServiceUri:-}
+      AzureStorage__ConnectionString: ${AzureStorage__ConnectionString:-}
+      AzureStorage__ContainerName: ${AzureStorage__ContainerName:-visitor-photos}
+      AzureStorage__UseManagedIdentity: ${AzureStorage__UseManagedIdentity:-false}
+      AzureStorage__PresignedUrlExpiryMinutes: ${AzureStorage__PresignedUrlExpiryMinutes:-10}
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    volumes:
+      - prmisus_photos:/var/app-data/prmisus360/photos
+    networks:
+      - proxy_net
+      - backend_net
+    expose:
+      - "8080"
+    mem_limit: 1024m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  web:
+    build:
+      context: ${FRONTEND_CONTEXT:-../../../UI/Rental_UI}
+      dockerfile: Dockerfile
+    image: ${WEB_IMAGE:-prmisus360-web:1.0.0}
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:-app.prmisus360.com}
+      API_DOMAIN: ${API_DOMAIN:-api.prmisus360.com}
+      SSL_CERT_FILE: ${SSL_CERT_FILE:-fullchain.pem}
+      SSL_KEY_FILE: ${SSL_KEY_FILE:-privkey.pem}
+      NGINX_ENVSUBST_FILTER: ^(APP_DOMAIN|API_DOMAIN|SSL_CERT_FILE|SSL_KEY_FILE)$
+    ports:
+      - "80:8080"
+      - "443:8443"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+      - /var/cache/nginx:rw,noexec,nosuid,uid=101,gid=101,size=64m
+      - /var/run:rw,noexec,nosuid,uid=101,gid=101,size=8m
+      - /etc/nginx/conf.d:rw,noexec,nosuid,uid=101,gid=101,size=4m
+    volumes:
+      - ./nginx/conf.d/${NGINX_MODE:-http-bootstrap}.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./nginx/snippets:/etc/nginx/snippets:ro
+      - ${SSL_CERTS_DIR:-./nginx/certs}:/etc/nginx/certs:ro
+      - certbot_webroot:/var/www/certbot:ro
+    networks:
+      - proxy_net
+    mem_limit: 256m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+networks:
+  proxy_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${PROXY_SUBNET:-172.28.10.0/24}
+  backend_net:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: ${BACKEND_SUBNET:-172.28.20.0/24}
+
+volumes:
+  prmisus_photos:
+  certbot_webroot:

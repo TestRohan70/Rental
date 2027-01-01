@@ -5,6 +5,7 @@ using Premisus.Application.Features.VisitorManagement.DTOs;
 using Premisus.Application.Features.VisitorManagement.Interfaces;
 using Premisus.Domain.Constants;
 using Premisus.Domain.Entities;
+using Premisus.Domain.Exceptions;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -26,6 +27,7 @@ public sealed class VisitorWorkflowService : IVisitorWorkflowService
     private readonly INotificationService _notificationService;
     private readonly IAppLogger<VisitorWorkflowService> _logger;
     private readonly IPhotoUrlSigner? _photoUrlSigner;
+    private readonly IOtpAttemptTracker? _otpAttemptTracker;
 
     public VisitorWorkflowService(
         IVisitorRepository repository,
@@ -34,7 +36,8 @@ public sealed class VisitorWorkflowService : IVisitorWorkflowService
         IPhotoStorageService photoStorage,
         INotificationService notificationService,
         IAppLogger<VisitorWorkflowService> logger,
-        IPhotoUrlSigner? photoUrlSigner = null)
+        IPhotoUrlSigner? photoUrlSigner = null,
+        IOtpAttemptTracker? otpAttemptTracker = null)
     {
         _repository = repository;
         _unitOfWork = unitOfWork;
@@ -43,6 +46,7 @@ public sealed class VisitorWorkflowService : IVisitorWorkflowService
         _notificationService = notificationService;
         _logger = logger;
         _photoUrlSigner = photoUrlSigner;
+        _otpAttemptTracker = otpAttemptTracker;
     }
 
     private static string? NormalizePhone(string? value)
@@ -169,9 +173,10 @@ public sealed class VisitorWorkflowService : IVisitorWorkflowService
         var pendingStatus = await VisitorRequestMapper.GetRequiredStatusByCodeAsync(
             _repository, VisitorStatusConstants.Pending, cancellationToken);
 
-        string? photoUrl = photo is not null
-            ? await _photoStorage.SaveAsync(photo, cancellationToken)
+        var uploadResult = photo is not null
+            ? await _photoStorage.SaveAsync(new PhotoUploadRequest(photo, securityContext.SocietyId), cancellationToken)
             : null;
+        string? photoUrl = uploadResult?.ObjectKey;
 
         var wingName = flatConfig.Wing?.Name ?? string.Empty;
         var flatCode = flatConfig.FlatNumber ?? flatConfig.FlatType?.Type ?? string.Empty;
@@ -363,12 +368,15 @@ public sealed class VisitorWorkflowService : IVisitorWorkflowService
             throw new InvalidOperationException("OTP has already been verified and single-used.");
         }
 
-        if (request.OTPExpiresAt.HasValue && VisitorRequestMapper.SpecifyUtc(request.OTPExpiresAt.Value) < DateTime.UtcNow)
+        var utcNow = DateTime.UtcNow;
+
+        if (request.OTPExpiresAt.HasValue && VisitorRequestMapper.SpecifyUtc(request.OTPExpiresAt.Value) < utcNow)
         {
             var expiredStatus = await VisitorRequestMapper.GetRequiredStatusByCodeAsync(
                 _repository, VisitorStatusConstants.Expired, cancellationToken);
             request.StatusId = expiredStatus.Id;
             await _unitOfWork.SaveChangesAsync(cancellationToken);
+            _otpAttemptTracker?.Reset(request.Id);
             throw new InvalidOperationException("OTP has expired.");
         }
 
@@ -377,12 +385,35 @@ public sealed class VisitorWorkflowService : IVisitorWorkflowService
             throw new InvalidOperationException("No OTP hash exists for this request.");
         }
 
+        if (_otpAttemptTracker is not null && _otpAttemptTracker.IsLockedOut(request.Id, utcNow))
+        {
+            throw new TooManyAttemptsDomainException(
+                "Too many invalid OTP attempts. OTP verification is temporarily locked. Please try again later.");
+        }
+
         if (!_passwordHasher.VerifyStrictHash(request.OTPHash, dto.Otp.Trim()))
         {
+            if (_otpAttemptTracker is not null)
+            {
+                var (isLockedOut, failedAttempts) = _otpAttemptTracker.RecordFailedAttempt(request.Id, utcNow);
+                if (isLockedOut)
+                {
+                    _logger.LogWarning(
+                        null,
+                        "VisitorRequest {VisitorRequestId} in Society {SocietyId} temporarily locked after {FailedAttempts} failed OTP attempts.",
+                        request.Id,
+                        securityContext.SocietyId,
+                        failedAttempts);
+                    throw new TooManyAttemptsDomainException(
+                        "Too many invalid OTP attempts. OTP verification is temporarily locked. Please try again later.");
+                }
+            }
+
             throw new InvalidOperationException("Invalid OTP entered.");
         }
 
-        request.OTPVerifiedAt = DateTime.UtcNow;
+        _otpAttemptTracker?.Reset(request.Id);
+        request.OTPVerifiedAt = utcNow;
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         return true;
@@ -539,7 +570,8 @@ public sealed class VisitorWorkflowService : IVisitorWorkflowService
         var hydrated = await _repository.GetRequestWithDetailsByIdAsync(fallbackRequest.Id, cancellationToken)
             ?? fallbackRequest;
         var activeVisit = hydrated.VisitorVisits?.OrderByDescending(v => v.CreatedDate).FirstOrDefault();
-        return VisitorRequestMapper.MapRequestWithVisitToDto(hydrated, activeVisit, _photoUrlSigner);
+        return await VisitorRequestMapper.MapRequestWithVisitToDtoAsync(
+            hydrated, activeVisit, _photoStorage, _photoUrlSigner, cancellationToken);
     }
 
     private async Task NotifySafelyAsync(Func<Task> notifyAction, string operationName, int requestId)

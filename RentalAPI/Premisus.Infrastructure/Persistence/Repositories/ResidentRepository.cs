@@ -71,7 +71,15 @@ public class ResidentRepository : IResidentRepository
     public Task<FlatConfigSummary?> GetActiveFlatConfigSummaryAsync(int configId, CancellationToken cancellationToken = default) =>
         _context.PmSocietyWingFlatConfigs
             .AsNoTracking()
-            .Where(c => c.Id == configId && c.IsActive)
+            .Where(c =>
+                c.Id == configId &&
+                c.IsActive &&
+                c.Society != null &&
+                c.Society.IsActive &&
+                c.Wing != null &&
+                c.Wing.IsActive &&
+                c.Floor != null &&
+                c.Floor.IsActive)
             .Select(c => new FlatConfigSummary(c.Id, c.SocietyId, c.WingId, c.FloorId, c.FlatID))
             .FirstOrDefaultAsync(cancellationToken);
 

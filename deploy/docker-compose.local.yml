@@ -1,0 +1,7 @@
+services:
+  web:
+    build:
+      args:
+        ANGULAR_CONFIGURATION: ${ANGULAR_BUILD_CONFIGURATION:-production,docker-local}
+    volumes:
+      - ./nginx/snippets-local:/etc/nginx/snippets:ro

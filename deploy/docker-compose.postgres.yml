@@ -1,0 +1,51 @@
+# Optional override: adds self-hosted PostgreSQL 17 on the private backend network.
+# Never expose port 5432 to the host.
+# Usage:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.postgres.yml --env-file .env up -d
+
+services:
+  postgres:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - CHOWN
+      - FOWNER
+      - DAC_OVERRIDE
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-prmisus360}
+      POSTGRES_USER: ${POSTGRES_USER:-premisus_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - prmisus_pgdata:/var/lib/postgresql/data
+    networks:
+      - backend_net
+    expose:
+      - "5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\" -h 127.0.0.1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    mem_limit: 1536m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  api:
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  prmisus_pgdata:

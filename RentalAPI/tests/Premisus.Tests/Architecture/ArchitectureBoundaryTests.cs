@@ -331,6 +331,7 @@ public class ArchitectureBoundaryTests
         sp.GetRequiredService<IPasswordHasherService>().Should().NotBeNull();
         sp.GetRequiredService<IPhotoUrlSigner>().Should().NotBeNull();
         sp.GetRequiredService<IPhotoStorageService>().Should().NotBeNull();
+        sp.GetRequiredService<IOtpAttemptTracker>().Should().BeOfType<InMemoryOtpAttemptTracker>();
         sp.GetRequiredService<IAppLogger<VisitorWorkflowService>>().Should().BeOfType<LoggerAdapter<VisitorWorkflowService>>();
         sp.GetRequiredService<IResidentRepository>().Should().NotBeNull();
         sp.GetRequiredService<IResidentService>().Should().BeOfType<ResidentService>();

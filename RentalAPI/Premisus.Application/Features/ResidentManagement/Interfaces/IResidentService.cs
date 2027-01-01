@@ -1,3 +1,4 @@
+using Premisus.Application.Common.Interfaces;
 using Premisus.Application.Features.ResidentManagement.DTOs;
 using System.Collections.Generic;
 using System.Threading;
@@ -12,6 +13,7 @@ public interface IResidentService
 {
     Task<ResidentResponseDto> SelfRegisterAsync(SelfRegisterResidentDto dto, CancellationToken cancellationToken = default);
     Task<ResidentResponseDto> RegisterAsync(CreateResidentDto dto, CancellationToken cancellationToken = default);
+    Task<ResidentResponseDto> RegisterAsync(CreateResidentDto dto, TenantResolution tenant, CancellationToken cancellationToken = default);
     Task<ResidentResponseDto> RegisterResidentByAdminAsync(int adminUserId, CreateResidentUserDto dto, CancellationToken cancellationToken = default);
     Task<List<ResidentResponseDto>> GetAllScopedAsync(int? societyId, int? onlyResidentUserId = null, CancellationToken cancellationToken = default);
     Task<ResidentResponseDto?> GetByIdScopedAsync(int id, int? societyId, int? onlyResidentUserId = null, CancellationToken cancellationToken = default);

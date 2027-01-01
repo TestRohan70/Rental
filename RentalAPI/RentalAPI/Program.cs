@@ -15,6 +15,7 @@ using Premisus.Application.Features.SocietyManagement.Interfaces;
 using Premisus.Application.Features.VisitorManagement.DTOs;
 using Premisus.Application.Features.VisitorManagement.Interfaces;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Premisus.Application;
@@ -44,6 +45,9 @@ builder.Services.AddControllers()
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
+
+// Startup Configuration Validation
+ServiceExtensions.ValidateRuntimeConfiguration(builder.Configuration, builder.Environment);
 
 // JWT Authentication
 builder.Services.AddJwtAuthentication(builder.Configuration);
@@ -120,16 +124,11 @@ builder.Services.AddRateLimiter(options =>
 
 builder.Services.AddSignalR();
 
-builder.Services.AddCors(options =>
-{
-    options.AddPolicy("AllowFrontend", policy =>
-    {
-        policy.WithOrigins("http://localhost:4200", "https://localhost:4200", "https://premisus360.vercel.app")
-              .AllowAnyHeader()
-              .AllowAnyMethod()
-              .AllowCredentials();
-    });
-});
+builder.Services.AddConfiguredForwardedHeaders(builder.Configuration);
+builder.Services.AddConfiguredCors(builder.Configuration);
+
+builder.Services.AddHealthChecks()
+    .AddCheck<DatabaseReadinessHealthCheck>("database", tags: new[] { "ready" });
 
 var app = builder.Build();
 
@@ -153,6 +152,9 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
+// Forwarded headers MUST execute before scheme redirection, CORS, auth, and IP-based rate limiting.
+app.UseForwardedHeaders();
+
 app.UseMiddleware<CorrelationIdMiddleware>();
 app.UseMiddleware<SecurityHeadersMiddleware>();
 app.UseExceptionHandler();
@@ -161,6 +163,10 @@ if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();
     app.UseSwaggerUI();
+}
+else if (!app.Environment.IsEnvironment("Testing") && !app.Environment.IsEnvironment("PostgresTesting"))
+{
+    app.UseHsts();
 }
 
 app.UseHttpsRedirection();
@@ -187,6 +193,18 @@ app.UseRateLimiter();
 
 app.MapControllers();
 app.MapHub<NotificationHub>("/hubs/notifications");
+
+app.MapHealthChecks("/health/live", new HealthCheckOptions
+{
+    Predicate = _ => false,
+    ResponseWriter = ServiceExtensions.WriteSanitizedHealthResponseAsync
+}).AllowAnonymous();
+
+app.MapHealthChecks("/health/ready", new HealthCheckOptions
+{
+    Predicate = registration => registration.Tags.Contains("ready"),
+    ResponseWriter = ServiceExtensions.WriteSanitizedHealthResponseAsync
+}).AllowAnonymous();
 
 app.Run();
 

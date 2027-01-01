@@ -1,0 +1,43 @@
+# Version control & IDE artifacts
+**/.git
+**/.gitignore
+**/.vs
+**/.vscode
+**/.idea
+**/*.user
+**/*.suo
+
+# Build outputs & tests
+**/bin
+**/obj
+**/out
+tests/
+
+# Environment & secrets (runtime injection only; never bake into image)
+.env
+.env.*
+secrets.json
+**/appsettings.Development.json
+**/appsettings.Production.json
+**/appsettings.Staging.json
+**/appsettings.Local.json
+**/appsettings.*.local.json
+
+# Certificates, keys, dumps & scripts
+**/*.pfx
+**/*.pem
+**/*.key
+**/*.crt
+**/*.jks
+**/*.keystore
+**/*.sql
+**/*.bak
+**/*.dump
+**/*.md
+RentalAPI/Scripts/
+
+# Local uploaded media & non-runtime directories (must be mounted, never baked)
+RentalAPI/App_Data/uploads/
+RentalAPI/wwwroot/uploads/
+Dockerfile*
+.dockerignore*

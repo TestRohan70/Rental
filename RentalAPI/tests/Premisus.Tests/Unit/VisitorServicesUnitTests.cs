@@ -56,16 +56,30 @@ public class VisitorServicesUnitTests
     private sealed class FakePhotoStorageService : IPhotoStorageService
     {
         public FileUploadPayload? LastSavedPayload { get; private set; }
+        public int LastSocietyId { get; private set; }
         public string? ReturnedPath { get; set; } = "/uploads/visitors/photo123.png";
         public string? DeletedPath { get; private set; }
 
-        public Task<string?> SaveAsync(FileUploadPayload? file, CancellationToken cancellationToken = default)
+        public Task<PhotoUploadResult?> SaveAsync(PhotoUploadRequest? request, CancellationToken cancellationToken = default)
         {
-            LastSavedPayload = file;
-            return Task.FromResult(file is null ? null : ReturnedPath);
+            if (request is null)
+            {
+                return Task.FromResult<PhotoUploadResult?>(null);
+            }
+
+            LastSavedPayload = request.File;
+            LastSocietyId = request.SocietyId;
+            return Task.FromResult<PhotoUploadResult?>(
+                ReturnedPath is null ? null : new PhotoUploadResult(ReturnedPath, request.File.ContentType, request.File.Length));
         }
 
-        public (Stream Stream, string ContentType)? OpenRead(string fileName) => null;
+        public Task<PhotoReadResult?> OpenReadAsync(string storedKeyOrPath, CancellationToken cancellationToken = default) =>
+            Task.FromResult<PhotoReadResult?>(null);
+
+        public Task<string?> GetReadUrlAsync(string? storedKeyOrPath, CancellationToken cancellationToken = default) =>
+            Task.FromResult(string.IsNullOrWhiteSpace(storedKeyOrPath)
+                ? null
+                : $"/api/Visitor/photos/photo123.png?exp=9999&sig=abc");
 
         public Task DeleteAsync(string? storedPath, CancellationToken cancellationToken = default)
         {

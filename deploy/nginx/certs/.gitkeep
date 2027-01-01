@@ -1,0 +1,1 @@
+# Place externally provisioned TLS certificate files here (never commit .pem/.crt/.key files).

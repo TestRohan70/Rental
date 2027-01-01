@@ -113,4 +113,65 @@ public class PublicLookupAndSignupIntegrationTests : IClassFixture<PremisusWebAp
             .OrderBy(n => n.UserId).Select(n => n.UserId).ToArrayAsync();
         Assert.Equal(new[] { 1, 2 }, recipients);
     }
+
+    [Fact]
+    public async Task PublicEndpoints_ExcludeInactiveSocietiesWingsAndFloors_WithoutAffectingAdminQueries()
+    {
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        var inactiveSoc = new Premisus.Domain.Entities.PmAccount
+        {
+            ID = 900,
+            SocName = "Inactive Public Society",
+            Code = "INACT900",
+            Email = "inact900@test.local",
+            IsActive = false
+        };
+        var inactiveWing = new Premisus.Domain.Entities.WingMaster
+        {
+            Id = 900, SocietyID = 900, Code = "IW", Name = "Inactive Soc Wing", IsActive = true
+        };
+        var inactiveFloor = new Premisus.Domain.Entities.FloorMaster
+        {
+            Id = 900, SocietyID = 900, WingID = 900, Code = "1", Name = "Floor 1", FloorNumber = 1, IsActive = true
+        };
+        var inactiveCfg = new Premisus.Domain.Entities.PmSocietyWingFlatConfig
+        {
+            Id = 900, SocietyId = 900, WingId = 900, FloorId = 900, FlatTypeId = 1, FlatID = 900, FlatNumber = "Z-900", IsActive = true
+        };
+        db.PmAccounts.Add(inactiveSoc);
+        db.WingMasters.Add(inactiveWing);
+        db.FloorMasters.Add(inactiveFloor);
+        db.PmSocietyWingFlatConfigs.Add(inactiveCfg);
+        await db.SaveChangesAsync();
+
+        using var publicClient = _factory.CreateClient();
+        (await publicClient.GetAsync("/api/public/societies/lookup?code=INACT900")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        var wings = await publicClient.GetFromJsonAsync<JsonElement[]>("/api/public/societies/900/wings");
+        wings.Should().BeEmpty();
+        var floors = await publicClient.GetFromJsonAsync<JsonElement[]>("/api/public/societies/900/wings/900/floors");
+        floors.Should().BeEmpty();
+        var flats = await publicClient.GetFromJsonAsync<JsonElement[]>("/api/public/societies/900/wings/900/floors/900/flats");
+        flats.Should().BeEmpty();
+
+        // Public self-signup into an inactive society configuration must be rejected
+        var signupResp = await publicClient.PostAsJsonAsync("/api/public/resident/signup", new SelfRegisterResidentDto
+        {
+            Name = "Blocked Inactive Soc",
+            Email = $"inactsoc_{Guid.NewGuid():N}@test.local",
+            Password = "Password@123",
+            SocietyWingFlatConfigId = 900,
+            OwnershipType = "Owner"
+        });
+        signupResp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        // Administrative endpoint still sees inactive society
+        var superToken = _factory.IssueToken(1, Premisus.Domain.Constants.AppRoles.SuperAdmin, roleId: 1);
+        using var adminClient = _factory.CreateClient();
+        adminClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", superToken);
+        var adminSocieties = await adminClient.GetStringAsync("/api/PmAccount");
+        adminSocieties.Should().Contain("INACT900");
+    }
 }

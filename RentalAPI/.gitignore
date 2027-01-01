@@ -3,3 +3,25 @@ bin/
 obj/
 *.user
 *.suo
+
+# Local secret & environment overrides (never commit credentials)
+.env
+.env.*
+!.env.example
+secrets.json
+appsettings.Local.json
+appsettings.*.local.json
+appsettings.Production.json
+appsettings.Staging.json
+*.pfx
+*.pem
+*.key
+*.jks
+*.keystore
+*.bak
+*.dump
+docker-compose*.override.yml
+
+# Runtime uploaded media
+RentalAPI/App_Data/uploads/
+RentalAPI/wwwroot/uploads/

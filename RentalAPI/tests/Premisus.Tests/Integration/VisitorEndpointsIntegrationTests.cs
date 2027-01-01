@@ -278,4 +278,107 @@ public class VisitorEndpointsIntegrationTests : IClassFixture<PremisusWebApplica
         await cleanup.ServiceProvider.GetRequiredService<Premisus.Application.Features.VisitorManagement.Interfaces.IPhotoStorageService>()
             .DeleteAsync(unsigned);
     }
+
+    [Fact]
+    public async Task VisitorPhotos_SocietyAdminPmAdminAuthorization_LegacyCompatibility_AndNoSignedUrlInDb()
+    {
+        var security1Token = _factory.IssueToken(4, AppRoles.Security, societyId: 1, roleId: 4);
+        var admin1Token = _factory.IssueToken(2, AppRoles.SocietyAdmin, societyId: 1, roleId: 2);
+        var admin2Token = _factory.IssueToken(3, AppRoles.SocietyAdmin, societyId: 2, roleId: 2);
+        var superAdminToken = _factory.IssueToken(1, AppRoles.SuperAdmin, roleId: 1);
+
+        using var security1Client = CreateClient(security1Token);
+        using var admin1Client = CreateClient(admin1Token);
+        using var admin2Client = CreateClient(admin2Token);
+        using var superAdminClient = CreateClient(superAdminToken);
+
+        var validJpeg = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46 };
+        VisitorRequestResponseDto created;
+        using (var form = new MultipartFormDataContent())
+        {
+            form.Add(new StringContent("Tenant Scope Photo Guest"), "VisitorName");
+            form.Add(new StringContent("1"), "SocietyWingFlatConfigId");
+            var jpgContent = new ByteArrayContent(validJpeg);
+            jpgContent.Headers.ContentType = MediaTypeHeaderValue.Parse("image/jpeg");
+            form.Add(jpgContent, "VisitorPhoto", "gate-cam.jpg");
+
+            var resp = await security1Client.PostAsync("/api/Visitor/unplanned", form);
+            resp.StatusCode.Should().Be(HttpStatusCode.OK);
+            created = (await resp.Content.ReadFromJsonAsync<VisitorRequestResponseDto>())!;
+        }
+
+        created.VisitorPhotoUrl.Should().StartWith("/api/Visitor/photos/societies/1/visitors/");
+        created.VisitorPhotoUrl.Should().Contain("sig=");
+
+        // Persisted DB column stores provider-neutral object key — NEVER signed URL or ?sig=
+        using (var verifyScope = _factory.Services.CreateScope())
+        {
+            var db = verifyScope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var entity = await db.VisitorRequests.SingleAsync(r => r.Id == created.Id);
+            entity.VisitorPhotoUrl.Should().MatchRegex(@"^societies/1/visitors/\d{4}/\d{2}/[0-9a-f]{32}\.jpg$");
+            entity.VisitorPhotoUrl.Should().NotContain("sig=").And.NotContain("exp=");
+        }
+
+        var unsigned = created.VisitorPhotoUrl!.Split('?')[0];
+        var admin1Resp = await admin1Client.GetAsync(unsigned);
+        admin1Resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        admin1Resp.Headers.CacheControl!.NoStore.Should().BeTrue();
+        admin1Resp.Headers.GetValues("X-Content-Type-Options").Should().Contain("nosniff");
+
+        // Cross-society SocietyAdmin denied (both unsigned and signed)
+        (await admin2Client.GetAsync(unsigned)).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        (await admin2Client.GetAsync(created.VisitorPhotoUrl)).StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+        // PMAdmin allowed globally
+        (await superAdminClient.GetAsync(unsigned)).StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // Traversal blocked
+        (await admin1Client.GetAsync("/api/Visitor/photos/societies/1/visitors/../../appsettings.json")).StatusCode
+            .Should().Be(HttpStatusCode.NotFound);
+
+        // Legacy /uploads/visitors/{fileName} compatibility
+        var legacyFileName = $"legacy_{Guid.NewGuid():N}.png";
+        string legacyDiskPath;
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var env = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.Hosting.IWebHostEnvironment>();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var legacyDir = Path.Combine(env.ContentRootPath, "App_Data", "uploads", "visitors");
+            Directory.CreateDirectory(legacyDir);
+            legacyDiskPath = Path.Combine(legacyDir, legacyFileName);
+            await File.WriteAllBytesAsync(legacyDiskPath, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02 });
+
+            db.VisitorRequests.Add(new Premisus.Domain.Entities.VisitorRequest
+            {
+                VisitorName = "Legacy Photo Visitor",
+                ResidentId = 1,
+                SocietyId = 1,
+                SocietyWingFlatConfigId = 1,
+                VisitType = "UNPLANNED",
+                VisitorPhotoUrl = $"/uploads/visitors/{legacyFileName}",
+                StatusId = 1,
+                CreatedDate = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            var legacyResp = await admin1Client.GetAsync($"/api/Visitor/photos/{legacyFileName}");
+            legacyResp.StatusCode.Should().Be(HttpStatusCode.OK);
+            legacyResp.Content.Headers.ContentType!.MediaType.Should().Be("image/png");
+            (await admin2Client.GetAsync($"/api/Visitor/photos/{legacyFileName}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        }
+        finally
+        {
+            if (File.Exists(legacyDiskPath))
+            {
+                File.Delete(legacyDiskPath);
+            }
+            using var cleanupScope = _factory.Services.CreateScope();
+            await cleanupScope.ServiceProvider
+                .GetRequiredService<Premisus.Application.Features.VisitorManagement.Interfaces.IPhotoStorageService>()
+                .DeleteAsync(unsigned);
+        }
+    }
 }

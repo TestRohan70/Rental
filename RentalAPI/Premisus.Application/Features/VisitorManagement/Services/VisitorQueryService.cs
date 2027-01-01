@@ -17,30 +17,49 @@ public sealed class VisitorQueryService : IVisitorQueryService
 {
     private readonly IVisitorRepository _repository;
     private readonly IPhotoUrlSigner? _photoUrlSigner;
+    private readonly IPhotoStorageService? _photoStorage;
 
     public VisitorQueryService(
         IVisitorRepository repository,
-        IPhotoUrlSigner? photoUrlSigner = null)
+        IPhotoUrlSigner? photoUrlSigner = null,
+        IPhotoStorageService? photoStorage = null)
     {
         _repository = repository;
         _photoUrlSigner = photoUrlSigner;
+        _photoStorage = photoStorage;
     }
 
     public async Task<bool> CanReadPhotoAsync(int userId, string fileName, CancellationToken cancellationToken)
     {
+        var normalizedPath = VisitorPhotoReference.TryNormalizePersistedReference(fileName);
+        if (normalizedPath is null)
+        {
+            return false;
+        }
+
         var user = await _repository.GetActiveUserWithRoleAsync(userId, cancellationToken);
         if (user == null) return false;
 
-        var path = $"/uploads/visitors/{fileName}";
         if (string.Equals(user.RoleNavigation?.Code ?? user.Role, AppRoles.Resident, StringComparison.OrdinalIgnoreCase))
         {
             var resident = await VisitorRequestMapper.GetApprovedResidentBySysmUserIdAsync(_repository, userId, cancellationToken);
-            return await _repository.HasPhotoAsync(path, resident.Id, null, cancellationToken);
+            return await _repository.HasPhotoAsync(normalizedPath, resident.Id, null, cancellationToken);
         }
 
         var scope = await VisitorRequestMapper.DeriveMonitoringScopeAsync(_repository, userId, cancellationToken);
         if (!scope.IsGlobal && !scope.SocietyId.HasValue) return false;
-        return await _repository.HasPhotoAsync(path, null, scope.SocietyId, cancellationToken);
+        return await _repository.HasPhotoAsync(normalizedPath, null, scope.SocietyId, cancellationToken);
+    }
+
+    public async Task<bool> PhotoExistsAsync(string photoPathOrFileName, CancellationToken cancellationToken = default)
+    {
+        var normalizedPath = VisitorPhotoReference.TryNormalizePersistedReference(photoPathOrFileName);
+        if (normalizedPath is null)
+        {
+            return false;
+        }
+
+        return await _repository.HasPhotoAsync(normalizedPath, null, null, cancellationToken);
     }
 
     public async Task<List<VisitorRequestResponseDto>> GetResidentRequestsAsync(
@@ -49,7 +68,7 @@ public sealed class VisitorQueryService : IVisitorQueryService
     {
         var resident = await VisitorRequestMapper.GetApprovedResidentBySysmUserIdAsync(_repository, currentUserId, cancellationToken);
         var requests = await _repository.GetResidentRequestsWithDetailsAsync(resident.Id, cancellationToken);
-        return VisitorRequestMapper.MapListToDto(requests, _photoUrlSigner);
+        return await VisitorRequestMapper.MapListToDtoAsync(requests, _photoStorage, _photoUrlSigner, cancellationToken);
     }
 
     public async Task<List<VisitorRequestResponseDto>> GetGateRequestsAsync(
@@ -63,7 +82,7 @@ public sealed class VisitorQueryService : IVisitorQueryService
         var requests = await _repository.GetGateRequestsWithDetailsAsync(
             securityContext.SocietyId, pendingStatus.Id, approvedStatus.Id, cancellationToken);
 
-        return VisitorRequestMapper.MapListToDto(requests, _photoUrlSigner);
+        return await VisitorRequestMapper.MapListToDtoAsync(requests, _photoStorage, _photoUrlSigner, cancellationToken);
     }
 
     public async Task<List<VisitorRequestResponseDto>> GetCurrentlyInsideAsync(
@@ -79,9 +98,14 @@ public sealed class VisitorQueryService : IVisitorQueryService
             .Select(g => g.OrderByDescending(v => v.CheckInDateTime).First())
             .ToList();
 
-        return deduplicated
-            .Select(visit => VisitorRequestMapper.MapRequestWithVisitToDto(visit.VisitorRequest, visit, _photoUrlSigner))
-            .ToList();
+        var results = new List<VisitorRequestResponseDto>(deduplicated.Count);
+        foreach (var visit in deduplicated)
+        {
+            results.Add(await VisitorRequestMapper.MapRequestWithVisitToDtoAsync(
+                visit.VisitorRequest, visit, _photoStorage, _photoUrlSigner, cancellationToken));
+        }
+
+        return results;
     }
 
     public async Task<List<VisitorRequestResponseDto>> GetSocietyHistoryAsync(
@@ -112,7 +136,7 @@ public sealed class VisitorQueryService : IVisitorQueryService
             safePageSize,
             cancellationToken);
 
-        return VisitorRequestMapper.MapListToDto(requests, _photoUrlSigner);
+        return await VisitorRequestMapper.MapListToDtoAsync(requests, _photoStorage, _photoUrlSigner, cancellationToken);
     }
 
     public async Task<List<WingDto>> GetSocietyWingsAsync(

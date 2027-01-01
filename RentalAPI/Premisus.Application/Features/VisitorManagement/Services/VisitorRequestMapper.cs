@@ -129,6 +129,47 @@ internal static class VisitorRequestMapper
         return (null, "Multiple approved residents are mapped to this flat without a primary resident.");
     }
 
+    public static async Task<List<VisitorRequestResponseDto>> MapListToDtoAsync(
+        List<VisitorRequest> requests,
+        IPhotoStorageService? photoStorage,
+        IPhotoUrlSigner? photoUrlSigner,
+        CancellationToken cancellationToken = default)
+    {
+        var list = new List<VisitorRequestResponseDto>(requests.Count);
+        foreach (var request in requests)
+        {
+            var activeVisit = request.VisitorVisits?.OrderByDescending(v => v.CreatedDate).FirstOrDefault();
+            list.Add(await MapRequestWithVisitToDtoAsync(request, activeVisit, photoStorage, photoUrlSigner, cancellationToken));
+        }
+        return list;
+    }
+
+    public static async Task<VisitorRequestResponseDto> MapRequestWithVisitToDtoAsync(
+        VisitorRequest request,
+        VisitorVisit? activeVisit,
+        IPhotoStorageService? photoStorage,
+        IPhotoUrlSigner? photoUrlSigner,
+        CancellationToken cancellationToken = default)
+    {
+        var dto = MapRequestWithVisitToDto(request, activeVisit, photoUrlSigner: null);
+        if (string.IsNullOrWhiteSpace(request.VisitorPhotoUrl))
+        {
+            dto.VisitorPhotoUrl = null;
+            return dto;
+        }
+
+        if (photoStorage is not null)
+        {
+            dto.VisitorPhotoUrl = await photoStorage.GetReadUrlAsync(request.VisitorPhotoUrl, cancellationToken);
+        }
+        else if (photoUrlSigner is not null)
+        {
+            dto.VisitorPhotoUrl = photoUrlSigner.SignPhotoPath(request.VisitorPhotoUrl);
+        }
+
+        return dto;
+    }
+
     public static List<VisitorRequestResponseDto> MapListToDto(
         List<VisitorRequest> requests,
         IPhotoUrlSigner? photoUrlSigner)

@@ -22,6 +22,14 @@ public class PremisusWebApplicationFactory : WebApplicationFactory<Program>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        builder.UseSetting("DatabaseProvider", "InMemory");
+        builder.UseSetting("ConnectionStrings:PostgreSqlConnection", "Host=localhost;Database=unused_in_tests");
+        builder.UseSetting("ConnectionStrings:SqlServerConnection", "Server=localhost;Database=unused_in_tests");
+        builder.UseSetting("Jwt:Key", "IntegrationTestSuperSecretKeyForJwtValidation2026!");
+        builder.UseSetting("Jwt:Issuer", "RentalAPI");
+        builder.UseSetting("Jwt:Audience", "RentalAPIUsers");
+        builder.UseSetting("Jwt:DurationInMinutes", "60");
+        builder.UseSetting("PhotoStorage:SigningKey", "IntegrationTestDedicatedPhotoSigningSecretKey2026!");
 
         builder.ConfigureAppConfiguration((_, config) =>
         {
@@ -33,7 +41,8 @@ public class PremisusWebApplicationFactory : WebApplicationFactory<Program>
                 ["Jwt:Key"] = "IntegrationTestSuperSecretKeyForJwtValidation2026!",
                 ["Jwt:Issuer"] = "RentalAPI",
                 ["Jwt:Audience"] = "RentalAPIUsers",
-                ["Jwt:DurationInMinutes"] = "60"
+                ["Jwt:DurationInMinutes"] = "60",
+                ["PhotoStorage:SigningKey"] = "IntegrationTestDedicatedPhotoSigningSecretKey2026!"
             });
         });
 

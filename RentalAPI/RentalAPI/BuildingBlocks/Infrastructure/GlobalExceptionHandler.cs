@@ -37,6 +37,7 @@ public sealed class GlobalExceptionHandler : IExceptionHandler
             ForbiddenDomainException => (StatusCodes.Status403Forbidden, "Forbidden", exception.Message),
             NotFoundDomainException or KeyNotFoundException => (StatusCodes.Status404NotFound, "Not Found", exception.Message),
             ConflictDomainException => (StatusCodes.Status409Conflict, "Conflict", exception.Message),
+            TooManyAttemptsDomainException => (StatusCodes.Status429TooManyRequests, "Too Many Requests", exception.Message),
             ValidationDomainException or ArgumentException => (StatusCodes.Status400BadRequest, "Validation Error", exception.Message),
             InvalidOperationException => (
                 exception.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase) ||

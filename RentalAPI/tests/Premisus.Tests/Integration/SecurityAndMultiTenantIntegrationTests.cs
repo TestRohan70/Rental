@@ -353,4 +353,191 @@ public class SecurityAndMultiTenantIntegrationTests : IClassFixture<PremisusWebA
         var unreadAfterAll51 = await client51.GetFromJsonAsync<JsonElement>("/api/Notification/unread-count");
         unreadAfterAll51.GetProperty("unreadCount").GetInt32().Should().Be(1);
     }
+
+    [Fact]
+    public async Task HealthChecks_ReturnSanitizedStatusAnonymouslyWithoutSecrets()
+    {
+        using var client = CreateClientWithToken();
+
+        var liveResp = await client.GetAsync("/health/live");
+        liveResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var liveBody = await liveResp.Content.ReadAsStringAsync();
+        liveBody.Should().Contain("\"status\":\"Healthy\"");
+        liveBody.Should().NotContain("Password");
+        liveBody.Should().NotContain("ConnectionStrings");
+
+        var readyResp = await client.GetAsync("/health/ready");
+        readyResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var readyBody = await readyResp.Content.ReadAsStringAsync();
+        readyBody.Should().Contain("\"status\":\"Healthy\"");
+        readyBody.Should().Contain("\"database\"");
+        readyBody.Should().NotContain("PostgreSqlConnection");
+    }
+
+    [Fact]
+    public async Task ConfigurableCors_AndForwardedHeaders_EnforceConfiguredOriginsAndProxyClientIps()
+    {
+        await using var configuredFactory = _factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("Cors:AllowedOrigins:0", "https://app.prmisus360.com");
+            builder.UseSetting("ForwardedHeaders:KnownNetworks:0", "127.0.0.0/8");
+        });
+
+        using var client = configuredFactory.CreateClient();
+
+        // Allowed origin receives Access-Control-Allow-Origin + credentials
+        var allowedPreflight = new HttpRequestMessage(HttpMethod.Options, "/api/public/societies/lookup");
+        allowedPreflight.Headers.Add("Origin", "https://app.prmisus360.com");
+        allowedPreflight.Headers.Add("Access-Control-Request-Method", "GET");
+        var allowedResp = await client.SendAsync(allowedPreflight);
+        allowedResp.Headers.TryGetValues("Access-Control-Allow-Origin", out var allowedHeaders).Should().BeTrue();
+        allowedHeaders.Should().Contain("https://app.prmisus360.com");
+        allowedHeaders.Should().NotContain("*");
+
+        // Disallowed origin does not receive Access-Control-Allow-Origin
+        var blockedReq = new HttpRequestMessage(HttpMethod.Get, "/health/live");
+        blockedReq.Headers.Add("Origin", "https://evil.example.com");
+        var blockedResp = await client.SendAsync(blockedReq);
+        blockedResp.Headers.Contains("Access-Control-Allow-Origin").Should().BeFalse();
+
+        // Forwarded X-Forwarded-For separates rate-limit partitions cleanly behind trusted proxy
+        for (int i = 0; i < 10; i++)
+        {
+            var reqIp1 = new HttpRequestMessage(HttpMethod.Post, "/api/Auth/login")
+            {
+                Content = JsonContent.Create(new { userName = "noone@test.local", password = "wrong" })
+            };
+            reqIp1.Headers.Add("X-Forwarded-For", "198.51.100.10");
+            reqIp1.Headers.Add("X-Forwarded-Proto", "https");
+            await client.SendAsync(reqIp1);
+        }
+
+        // 11th request from 198.51.100.10 is rate-limited (429), whereas 198.51.100.11 is NOT locked out by shared proxy IP
+        var eleventhIp1 = new HttpRequestMessage(HttpMethod.Post, "/api/Auth/login")
+        {
+            Content = JsonContent.Create(new { userName = "noone@test.local", password = "wrong" })
+        };
+        eleventhIp1.Headers.Add("X-Forwarded-For", "198.51.100.10");
+        (await client.SendAsync(eleventhIp1)).StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+
+        var firstIp2 = new HttpRequestMessage(HttpMethod.Post, "/api/Auth/login")
+        {
+            Content = JsonContent.Create(new { userName = "noone@test.local", password = "wrong" })
+        };
+        firstIp2.Headers.Add("X-Forwarded-For", "198.51.100.11");
+        (await client.SendAsync(firstIp2)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task PostResident_EnforcesTenantContextSocietyIsolationRoleAuthorizationAndPasswordLength()
+    {
+        var admin1Token = _factory.IssueToken(2, AppRoles.SocietyAdmin, societyId: 1, roleId: 2);
+        var superToken = _factory.IssueToken(1, AppRoles.SuperAdmin, roleId: 1);
+        var residentToken = _factory.IssueToken(6, AppRoles.Resident, societyId: 1, roleId: 3);
+        var securityToken = _factory.IssueToken(4, AppRoles.Security, societyId: 1, roleId: 4);
+
+        using var admin1Client = CreateClientWithToken(admin1Token);
+        using var superClient = CreateClientWithToken(superToken);
+        using var residentClient = CreateClientWithToken(residentToken);
+        using var securityClient = CreateClientWithToken(securityToken);
+
+        // Unauthorized roles rejected with 403
+        (await residentClient.PostAsJsonAsync("/api/Resident", new
+        {
+            name = "Unauth", email = "unauth_r@test.local", role = "Resident", password = "Password@123"
+        })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        (await securityClient.PostAsJsonAsync("/api/Resident", new
+        {
+            name = "Unauth", email = "unauth_s@test.local", role = "Resident", password = "Password@123"
+        })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        // Password < 6 chars rejected with 400
+        (await admin1Client.PostAsJsonAsync("/api/Resident", new
+        {
+            name = "Short", email = "short@test.local", role = "Resident", password = "123"
+        })).StatusCode.Should().Be(HttpStatusCode.BadRequest);
+
+        // SocietyAdmin attempting cross-society SocietyId or SocietyWingFlatConfigId=2 (Society 2) -> 403 Forbidden
+        (await admin1Client.PostAsJsonAsync("/api/Resident", new
+        {
+            name = "CrossSoc", email = "cross_soc@test.local", role = "Resident", password = "Password@123", societyId = 2
+        })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        (await admin1Client.PostAsJsonAsync("/api/Resident", new
+        {
+            name = "CrossCfg", email = "cross_cfg@test.local", role = "Resident", password = "Password@123", societyWingFlatConfigId = 2
+        })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        // SocietyAdmin with missing active society mapping -> 403 Forbidden
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.SysmUsers.Add(new SysmUser { Id = 888, UserName = "orphan_admin", Email = "orphan_admin@test.local", Password = "h", RoleId = 2, IsActive = true });
+            await db.SaveChangesAsync();
+        }
+        var orphanAdminToken = _factory.IssueToken(888, AppRoles.SocietyAdmin, societyId: 1, roleId: 2);
+        using var orphanAdminClient = CreateClientWithToken(orphanAdminToken);
+        (await orphanAdminClient.PostAsJsonAsync("/api/Resident", new
+        {
+            name = "Orphan", email = "orphan_res@test.local", role = "Resident", password = "Password@123", societyWingFlatConfigId = 1
+        })).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        // Same-society SocietyAdmin succeeds (200 OK) with flat mapping
+        var sameSocResp = await admin1Client.PostAsJsonAsync("/api/Resident", new
+        {
+            name = "Scoped Same Society", email = $"same_{Guid.NewGuid():N}@test.local", role = "Resident", password = "Password@123", societyWingFlatConfigId = 1
+        });
+        sameSocResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await sameSocResp.Content.ReadAsStringAsync()).Should().Contain("\"societyId\":1");
+
+        // Legacy payload (no flat config ID) still succeeds for authorized SocietyAdmin
+        var legacyResp = await admin1Client.PostAsJsonAsync("/api/Resident", new
+        {
+            name = "Legacy Payload", email = $"legacy_{Guid.NewGuid():N}@test.local", wing = "A", flatNo = 101, role = "Resident", password = "Password@123"
+        });
+        legacyResp.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // SuperAdmin (PMAdmin) can create resident globally or for Society 2
+        var superResp = await superClient.PostAsJsonAsync("/api/Resident", new
+        {
+            name = "Super Created", email = $"super_{Guid.NewGuid():N}@test.local", role = "Resident", password = "Password@123", societyWingFlatConfigId = 2
+        });
+        superResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await superResp.Content.ReadAsStringAsync()).Should().Contain("\"societyId\":2");
+    }
+
+    [Fact]
+    public async Task VerifyOtp_ConsecutiveInvalidAttempts_Returns429Lockout_AndRejectsValidOtpDuringLockout()
+    {
+        await using var isolatedFactory = new PremisusWebApplicationFactory();
+        var residentToken = isolatedFactory.IssueToken(6, AppRoles.Resident, societyId: 1, roleId: 3);
+        var securityToken = isolatedFactory.IssueToken(4, AppRoles.Security, societyId: 1, roleId: 4);
+
+        using var residentClient = isolatedFactory.CreateClient();
+        residentClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", residentToken);
+        using var securityClient = isolatedFactory.CreateClient();
+        securityClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", securityToken);
+
+        var createResp = await residentClient.PostAsJsonAsync("/api/Visitor/planned", new { visitorName = "OTP Lock Target" });
+        createResp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var created = JsonDocument.Parse(await createResp.Content.ReadAsStringAsync()).RootElement;
+        var requestId = created.GetProperty("visitorRequestId").GetInt32();
+        var validOtp = created.GetProperty("otp").GetString()!;
+        var wrongOtp = validOtp == "000000" ? "111111" : "000000";
+
+        // Default MaxFailedAttempts = 5: first 4 return 400 Invalid OTP, 5th returns 429 Lockout
+        for (int i = 0; i < 4; i++)
+        {
+            var attempt = await securityClient.PostAsJsonAsync("/api/Visitor/verify-otp", new { visitorRequestId = requestId, otp = wrongOtp });
+            attempt.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        }
+
+        var fifth = await securityClient.PostAsJsonAsync("/api/Visitor/verify-otp", new { visitorRequestId = requestId, otp = wrongOtp });
+        fifth.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+
+        // Even valid OTP is rejected during lockout
+        var validDuringLock = await securityClient.PostAsJsonAsync("/api/Visitor/verify-otp", new { visitorRequestId = requestId, otp = validOtp });
+        validDuringLock.StatusCode.Should().Be(HttpStatusCode.TooManyRequests);
+    }
 }

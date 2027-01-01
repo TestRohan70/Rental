@@ -34,6 +34,10 @@ public class PostgresWebApplicationFactory : WebApplicationFactory<Program>
         builder.UseSetting("DatabaseProvider", PostgresTestTargetValidator.ExpectedProvider);
         builder.UseSetting("ConnectionStrings:PostgreSqlConnection", validated.ConnectionString);
         builder.UseSetting("ConnectionStrings:SqlServerConnection", string.Empty);
+        builder.UseSetting("Jwt:Key", $"PgIntegrationTestKey_{Guid.NewGuid():N}_{Guid.NewGuid():N}");
+        builder.UseSetting("Jwt:Issuer", "RentalAPI");
+        builder.UseSetting("Jwt:Audience", "RentalAPIUsers");
+        builder.UseSetting("Jwt:DurationInMinutes", "60");
 
         builder.ConfigureAppConfiguration((_, config) =>
         {

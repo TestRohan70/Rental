@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 
 namespace Premisus.Domain.Exceptions;
 
@@ -41,6 +41,14 @@ public sealed class ValidationDomainException : DomainException
 {
     public ValidationDomainException(string message)
         : base(message, "VALIDATION_ERROR")
+    {
+    }
+}
+
+public sealed class TooManyAttemptsDomainException : DomainException
+{
+    public TooManyAttemptsDomainException(string message)
+        : base(message, "TOO_MANY_ATTEMPTS")
     {
     }
 }

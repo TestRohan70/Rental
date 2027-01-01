@@ -11,6 +11,7 @@ namespace Premisus.Application.Features.VisitorManagement.Interfaces;
 public interface IVisitorQueryService
 {
     Task<bool> CanReadPhotoAsync(int userId, string fileName, CancellationToken cancellationToken);
+    Task<bool> PhotoExistsAsync(string photoPathOrFileName, CancellationToken cancellationToken = default);
 
     Task<List<VisitorRequestResponseDto>> GetResidentRequestsAsync(
         int currentUserId,
