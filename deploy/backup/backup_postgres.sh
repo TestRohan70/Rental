@@ -283,6 +283,10 @@ if [[ "${R2_ENABLED,,}" == "true" ]]; then
       if [[ -n "${AWS_SHARED_CREDENTIALS_FILE:-}" ]]; then
         export AWS_SHARED_CREDENTIALS_FILE
       fi
+      # Prevent EC2 IMDS lookup delays on non-AWS VPS hosts and ensure S3v4 R2 compatibility
+      export AWS_EC2_METADATA_DISABLED="${AWS_EC2_METADATA_DISABLED:-true}"
+      export AWS_REQUEST_CHECKSUM_CALCULATION="${AWS_REQUEST_CHECKSUM_CALCULATION:-when_required}"
+      export AWS_RESPONSE_CHECKSUM_VALIDATION="${AWS_RESPONSE_CHECKSUM_VALIDATION:-when_required}"
       aws s3 cp "$FINAL_ARTIFACT" "s3://${R2_BUCKET}/${REMOTE_KEY}" --endpoint-url "$R2_ENDPOINT" --region "$R2_REGION" --only-show-errors
       aws s3 cp "$CHECKSUM_FILE" "s3://${R2_BUCKET}/${REMOTE_KEY}.sha256" --endpoint-url "$R2_ENDPOINT" --region "$R2_REGION" --only-show-errors
       aws s3 cp "$MANIFEST_FILE" "s3://${R2_BUCKET}/${REMOTE_KEY}.manifest.json" --endpoint-url "$R2_ENDPOINT" --region "$R2_REGION" --only-show-errors
