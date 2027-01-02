@@ -4,11 +4,11 @@ on:
   push:
     branches:
       - main
-      - architecture-change
+      - main_v1
   pull_request:
     branches:
       - main
-      - architecture-change
+      - main_v1
   workflow_dispatch:
 
 permissions:

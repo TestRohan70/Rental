@@ -3,15 +3,10 @@ name: Publish Backend Image to GHCR
 on:
   push:
     branches:
-      - main
+      - main_v1
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*'
   workflow_dispatch:
-    inputs:
-      release_version:
-        description: Optional semantic version tag (e.g. 1.0.0) for manual tag-free dry release
-        required: false
-        type: string
 
 permissions:
   contents: read
@@ -54,9 +49,30 @@ jobs:
         run: |
           dotnet test "${{ env.TEST_PROJECT_PATH }}" -c Release --no-build --filter "Category=Unit|Category=Architecture|Category=Integration" --logger "console;verbosity=normal"
 
-  publish:
-    name: Build & Push API Image to GHCR
+      - name: Verify PostgreSQL Integration tests report as Skipped when unconfigured
+        run: |
+          unset PREMISUS_PG_TEST_CONNECTION || true
+          dotnet test "${{ env.TEST_PROJECT_PATH }}" \
+            -c Release \
+            --no-build \
+            --filter "Category=PostgresIntegration" \
+            --results-directory TestResults/postgres \
+            --logger "trx;LogFileName=postgres.trx" \
+            --logger "console;verbosity=normal"
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          tree = ET.parse("TestResults/postgres/postgres.trx")
+          ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
+          c = tree.getroot().find(".//t:Counters", ns)
+          total, executed, passed, failed = int(c.attrib["total"]), int(c.attrib["executed"]), int(c.attrib["passed"]), int(c.attrib["failed"])
+          if total == 0 or (total - executed) == 0 or executed != 0 or passed != 0 or failed != 0:
+              raise SystemExit(f"Expected PostgresIntegration tests skipped, got total={total} executed={executed} passed={passed} failed={failed}")
+          PY
+
+  publish_candidate:
+    name: Publish Candidate Image (main_v1) to GHCR
     needs: verify
+    if: github.ref == 'refs/heads/main_v1' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -72,7 +88,6 @@ jobs:
         run: |
           OWNER_LC="${GITHUB_REPOSITORY_OWNER,,}"
           echo "name=${REGISTRY}/${OWNER_LC}/prmisus360-api" >> "$GITHUB_OUTPUT"
-          echo "short_sha=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -84,17 +99,69 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract immutable image tags and OCI labels
+      - name: Extract immutable candidate image tag and OCI labels
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ steps.image.outputs.name }}
+          flavor: |
+            latest=false
+          tags: |
+            type=sha,prefix=candidate-main-v1-,format=short
+
+      - name: Build and push backend candidate image
+        uses: docker/build-push-action@v6
+        with:
+          context: RentalAPI
+          file: RentalAPI/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=backend-api
+          cache-to: type=gha,scope=backend-api,mode=max
+
+  publish_release:
+    name: Publish Production Release Image (v* Tag) to GHCR
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute lowercase GHCR image name
+        id: image
+        run: |
+          OWNER_LC="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "name=${REGISTRY}/${OWNER_LC}/prmisus360-api" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract immutable release image tags and OCI labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.image.outputs.name }}
+          flavor: |
+            latest=false
           tags: |
             type=sha,prefix=sha-,format=short
             type=semver,pattern={{version}}
-            type=raw,value=v${{ github.event.inputs.release_version }},enable=${{ github.event_name == 'workflow_dispatch' && github.event.inputs.release_version != '' }}
 
-      - name: Build and push backend container image
+      - name: Build and push backend release image
         uses: docker/build-push-action@v6
         with:
           context: RentalAPI
